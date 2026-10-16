@@ -10,6 +10,7 @@ while not camera do
     camera = workspace.CurrentCamera
 end
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Grid = require(ReplicatedStorage.Shared:WaitForChild("Grid"))
 local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
 local actions = remotes:WaitForChild("Actions")
 local updates = remotes:WaitForChild("Updates")
@@ -27,6 +28,7 @@ local selectedColor = 1
 local slideDraft = {}
 local originX = nil
 local parkOpen = false
+local hasEntrance = false
 local mobileLayout = false
 local menuOpen = true
 local catalogOpen = false
@@ -218,6 +220,24 @@ local function refreshSelections()
         or tostring(#slideDraft) .. " point(s) placed. Add bends, then build the slide."
 end
 
+local function refreshHint()
+    if not hasEntrance then
+        hintLabel.Text = currentTool == "Entrance"
+            and "Click anywhere on the sand to choose where your entrance goes along the boardwalk."
+            or "Click PLACE ENTRANCE to start, or select Entrance to choose its location."
+    elseif currentTool == "Slide" then
+        hintLabel.Text = "Tap 3–7 points to shape the slide. The first point is its tower."
+    elseif currentTool == "Recolor" then
+        hintLabel.Text = "Pick a color, then tap any part of an existing slide."
+    elseif currentTool == "Erase" then
+        hintLabel.Text = "Tap a tile or slide to remove it. Half its cost is refunded."
+    elseif currentTool == "Entrance" then
+        hintLabel.Text = "Entrance built. Use Erase if you want to move it."
+    else
+        hintLabel.Text = "Tap a space on your plot to place " .. string.lower(currentTool) .. "."
+    end
+end
+
 local function refreshDraftVisuals()
     draftFolder:ClearAllChildren()
     for index, node in slideDraft do
@@ -401,17 +421,7 @@ end)
 for tool, button in placeButtons do
     button.MouseButton1Click:Connect(function()
         currentTool = tool
-        if tool == "Slide" then
-            hintLabel.Text = "Tap 3–7 points to shape the slide. The first point is its tower."
-        elseif tool == "Recolor" then
-            hintLabel.Text = "Pick a color, then tap any part of an existing slide."
-        elseif tool == "Erase" then
-            hintLabel.Text = "Tap a tile or slide to remove it. Half its cost is refunded."
-        elseif tool == "Entrance" then
-            hintLabel.Text = "Place the entrance along the near edge of the sandy plot."
-        else
-            hintLabel.Text = "Tap a space on your plot to place " .. string.lower(tool) .. "."
-        end
+        refreshHint()
         if mobileLayout then
             menuOpen = false
             catalogOpen = false
@@ -446,7 +456,11 @@ viewButton.MouseButton1Click:Connect(function()
 end)
 
 openButton.MouseButton1Click:Connect(function()
-    actions:FireServer({ type = "Open", value = not parkOpen })
+    if hasEntrance then
+        actions:FireServer({ type = "Open", value = not parkOpen })
+    else
+        actions:FireServer({ type = "QuickEntrance" })
+    end
 end)
 
 local function cellAt(screenPosition)
@@ -507,6 +521,7 @@ local function placeAt(screenPosition)
         note("Tap a tile inside your park.")
         return
     end
+    x, z = Grid.placementCell(currentTool, x, z, Config)
     if currentTool == "Slide" then
         if #slideDraft >= Config.MaxSlidePoints then
             note("Seven points is the limit. Build or undo.")
@@ -557,8 +572,14 @@ updates.OnClientEvent:Connect(function(state)
     cashLabel.Text = "$" .. tostring(state.cash or 0)
     riderLabel.Text = tostring(state.riders or 0) .. " riders"
     parkOpen = state.open == true
-    openButton.Text = parkOpen and "CLOSE GATES" or "OPEN GATES"
-    openButton.BackgroundColor3 = parkOpen and aqua or gold
+    hasEntrance = state.hasEntrance == true
+    if hasEntrance and currentTool == "Entrance" then
+        currentTool = "Path"
+        refreshSelections()
+    end
+    openButton.Text = not hasEntrance and "PLACE ENTRANCE" or parkOpen and "CLOSE GATES" or "OPEN GATES"
+    openButton.BackgroundColor3 = (parkOpen or not hasEntrance) and aqua or gold
+    refreshHint()
     statusLabel.Text = state.status or "Build your park."
     if state.message then
         note(state.message)
@@ -583,6 +604,7 @@ player:GetAttributeChangedSignal("SaveAvailable"):Connect(syncSaveAvailability)
 syncSaveAvailability()
 syncOrigin()
 refreshSelections()
+refreshHint()
 setBuildMode(true)
 applyLayout()
 camera:GetPropertyChangedSignal("ViewportSize"):Connect(applyLayout)
@@ -603,6 +625,7 @@ RunService.RenderStepped:Connect(function()
         ghost.Transparency = 1
         return
     end
+    x, z = Grid.placementCell(currentTool, x, z, Config)
     ghost.Position = Vector3.new(originX + x * Config.CellSize, 0.35, z * Config.CellSize)
     ghost.Color = currentTool == "Slide" and Config.Palette[selectedColor].color
         or currentTool == "Entrance" and aqua

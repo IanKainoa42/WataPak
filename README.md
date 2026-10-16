@@ -6,7 +6,7 @@ An early Roblox water park builder. The first playable loop is about shaping a c
 
 1. Sign in to **Roblox Studio** and open [`WataPak.rbxlx`](WataPak.rbxlx).
 2. Press **Play**. Roblox Studio creates your sandy park plot and shows the blueprint camera.
-3. Put the **Entrance** on the near edge. Lay **Path** tiles inward, then **Queue** tiles next to the future slide tower.
+3. Click **Place Entrance** at the bottom of the game to add a free gate by the boardwalk. To choose its position yourself, select **Entrance** and click anywhere on the sand; the gate snaps to that spot along the boardwalk. Lay **Path** tiles inward, then **Queue** tiles next to the future slide tower.
 4. Select **Custom slide** and tap 3–7 points. The first point is the tower; each following point shapes the slide. Choose a color and press **Build Slide**.
 5. Press **Open Gates**. Guests arrive, follow reachable paths, queue, ride, react to long lines or missing snacks, and earn park cash. Use **Explore** to walk the park and ride the slide yourself.
 

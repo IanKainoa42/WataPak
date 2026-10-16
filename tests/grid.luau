@@ -1,6 +1,18 @@
 local Grid = require("../src/ReplicatedStorage/Shared/Grid")
 
 local config = { MinCell = -9, MaxCell = 9 }
+local entryX, entryZ = Grid.placementCell("Entrance", 4, 0, config)
+assert(entryX == 4 and entryZ == 9, "entrance clicks should choose a column and snap to the front row")
+local pathX, pathZ = Grid.placementCell("Path", 4, 0, config)
+assert(pathX == 4 and pathZ == 0, "other tools should keep the clicked cell")
+assert(Grid.firstFreeEntranceX({}, config) == 0, "quick entrance should use the center when it is free")
+local crowdedEdge = { [Grid.key(0, 9)] = "Path" }
+assert(Grid.firstFreeEntranceX(crowdedEdge, config) == -1, "quick entrance should find a free nearby column")
+for x = config.MinCell, config.MaxCell do
+    crowdedEdge[Grid.key(x, config.MaxCell)] = "Path"
+end
+assert(Grid.firstFreeEntranceX(crowdedEdge, config) == nil, "quick entrance should report a full edge")
+
 local cells = {
     [Grid.key(0, 9)] = "Entrance",
     [Grid.key(0, 8)] = "Path",

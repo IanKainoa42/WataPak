@@ -8,6 +8,23 @@ function Grid.inBounds(x, z, config)
     return x >= config.MinCell and x <= config.MaxCell and z >= config.MinCell and z <= config.MaxCell
 end
 
+function Grid.placementCell(kind, x, z, config)
+    return x, kind == "Entrance" and config.MaxCell or z
+end
+
+function Grid.firstFreeEntranceX(cells, config)
+    for offset = 0, math.max(-config.MinCell, config.MaxCell) do
+        local candidates = offset == 0 and { 0 } or { -offset, offset }
+        for _, x in candidates do
+            if x >= config.MinCell and x <= config.MaxCell
+                and cells[Grid.key(x, config.MaxCell)] == nil then
+                return x
+            end
+        end
+    end
+    return nil
+end
+
 function Grid.isWalkable(kind)
     return kind == "Path" or kind == "Queue" or kind == "Entrance"
 end

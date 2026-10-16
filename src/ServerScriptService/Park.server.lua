@@ -292,7 +292,7 @@ end
 
 local function statusFor(plot)
     if not plot.entrance then
-        return "Place the entrance on the near edge of your plot."
+        return "Click PLACE ENTRANCE to add your free gate."
     end
     if #plot.slides == 0 then
         return "Build a slide. Then connect a queue to its tower."
@@ -316,6 +316,7 @@ local function sendState(plot, message, clearDraft)
         riders = plot.riders,
         open = plot.open,
         slides = #plot.slides,
+        hasEntrance = plot.entrance ~= nil,
         status = statusFor(plot),
         message = message,
         clearDraft = clearDraft == true,
@@ -596,8 +597,9 @@ local function placeTile(plot, payload)
         and kind ~= "Snack" and kind ~= "Palm") then
         return "Invalid placement."
     end
-    if kind == "Entrance" and (plot.entrance or z ~= Config.MaxCell) then
-        return "Place one entrance along the near edge."
+    x, z = Grid.placementCell(kind, x, z, Config)
+    if kind == "Entrance" and plot.entrance then
+        return "Your entrance is already built. Use Erase to move it."
     end
     local key = Grid.key(x, z)
     if plot.cells[key] then
@@ -702,7 +704,15 @@ actions.OnServerEvent:Connect(function(player, payload)
 
     local message
     local clearDraft = false
-    if payload.type == "Place" then
+    if payload.type == "QuickEntrance" then
+        if plot.entrance then
+            message = "Your entrance is already built."
+        else
+            local x = Grid.firstFreeEntranceX(plot.cells, Config)
+            message = x and placeTile(plot, { kind = "Entrance", x = x, z = Config.MaxCell })
+                or "Clear a space along the boardwalk to place an entrance."
+        end
+    elseif payload.type == "Place" then
         message = placeTile(plot, payload)
     elseif payload.type == "Erase" then
         if isGridNumber(payload.slideId) then
