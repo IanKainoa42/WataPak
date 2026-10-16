@@ -1,0 +1,803 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local DataStoreService = game:GetService("DataStoreService")
+local TweenService = game:GetService("TweenService")
+
+local shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(shared:WaitForChild("Config"))
+local Grid = require(shared:WaitForChild("Grid"))
+
+local remotes = Instance.new("Folder")
+remotes.Name = "WataPakRemotes"
+remotes.Parent = ReplicatedStorage
+
+local actions = Instance.new("RemoteEvent")
+actions.Name = "Actions"
+actions.Parent = remotes
+
+local updates = Instance.new("RemoteEvent")
+updates.Name = "Updates"
+updates.Parent = remotes
+
+local world = Instance.new("Folder")
+world.Name = "WataPakWorld"
+world.Parent = workspace
+
+local store
+local storeReady, storeResult = pcall(function()
+    return DataStoreService:GetDataStore("WataPak_Prototype_v1")
+end)
+if storeReady then
+    store = storeResult
+end
+local plots = {}
+local occupiedSlots = {}
+local activeRides = {}
+local lastAction = {}
+local startingPlayers = {}
+
+local function isGridNumber(value)
+    return type(value) == "number" and value == value and value % 1 == 0
+end
+
+local function validCell(x, z)
+    return isGridNumber(x) and isGridNumber(z) and Grid.inBounds(x, z, Config)
+end
+
+local function paletteColor(index)
+    if not isGridNumber(index) or not Config.Palette[index] then
+        return Config.Palette[1].color
+    end
+    return Config.Palette[index].color
+end
+
+local function part(parent, name, size, cframe, color, material)
+    local item = Instance.new("Part")
+    item.Name = name
+    item.Size = size
+    item.CFrame = cframe
+    item.Anchored = true
+    item.Color = color
+    item.Material = material or Enum.Material.SmoothPlastic
+    item.TopSurface = Enum.SurfaceType.Smooth
+    item.BottomSurface = Enum.SurfaceType.Smooth
+    item.Parent = parent
+    return item
+end
+
+local function label(parent, text, width, height)
+    local gui = Instance.new("BillboardGui")
+    gui.Name = "Label"
+    gui.Size = UDim2.fromOffset(width or 180, height or 44)
+    gui.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
+    gui.AlwaysOnTop = true
+    gui.MaxDistance = 110
+    gui.Parent = parent
+
+    local textLabel = Instance.new("TextLabel")
+    textLabel.BackgroundColor3 = Color3.fromRGB(15, 35, 50)
+    textLabel.BackgroundTransparency = 0.12
+    textLabel.BorderSizePixel = 0
+    textLabel.Size = UDim2.fromScale(1, 1)
+    textLabel.Font = Enum.Font.GothamBold
+    textLabel.TextScaled = true
+    textLabel.TextColor3 = Color3.new(1, 1, 1)
+    textLabel.Text = text
+    textLabel.Parent = gui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 9)
+    corner.Parent = textLabel
+    return gui, textLabel
+end
+
+local function point(plot, gx, gz, height)
+    return Vector3.new(plot.originX + gx * Config.CellSize, height, gz * Config.CellSize)
+end
+
+local function slidePositions(plot, slide)
+    local positions = {}
+    for index, node in slide.points do
+        local height = 24 - (index - 1) * 22 / (#slide.points - 1)
+        table.insert(positions, point(plot, node.x, node.z, height))
+    end
+    return positions
+end
+
+local function renderTile(plot, gx, gz, kind)
+    local key = Grid.key(gx, gz)
+    local model = Instance.new("Model")
+    model.Name = kind .. "_" .. key
+    model.Parent = plot.builds
+    plot.tileModels[key] = model
+    local center = point(plot, gx, gz, 0)
+
+    if kind == "Path" or kind == "Queue" or kind == "Entrance" then
+        local color = kind == "Queue" and Color3.fromRGB(255, 203, 111)
+            or Color3.fromRGB(236, 230, 204)
+        local tile = part(model, kind, Vector3.new(3.92, 0.24, 3.92), CFrame.new(center + Vector3.new(0, 0.1, 0)), color)
+        if kind == "Queue" then
+            for side = -1, 1, 2 do
+                local rail = part(model, "Queue rail", Vector3.new(0.2, 1.3, 3.8),
+                    CFrame.new(center + Vector3.new(side * 1.8, 0.75, 0)), Color3.fromRGB(30, 98, 118))
+                rail.CanCollide = false
+            end
+        elseif kind == "Entrance" then
+            for side = -1, 1, 2 do
+                part(model, "Gate post", Vector3.new(0.65, 6, 0.65),
+                    CFrame.new(center + Vector3.new(side * 1.65, 3, 0)), Color3.fromRGB(24, 152, 169))
+            end
+            local crossbar = part(model, "WataPak gate", Vector3.new(4, 0.8, 0.8),
+                CFrame.new(center + Vector3.new(0, 6, 0)), Color3.fromRGB(24, 152, 169))
+            label(crossbar, "WATAPAK", 170, 38)
+        end
+        return tile
+    end
+
+    if kind == "Snack" then
+        part(model, "Counter", Vector3.new(3.7, 2.4, 3.7),
+            CFrame.new(center + Vector3.new(0, 1.2, 0)), Color3.fromRGB(255, 231, 167))
+        local roof = part(model, "Awning", Vector3.new(4.6, 0.45, 4.6),
+            CFrame.new(center + Vector3.new(0, 2.9, 0)), Color3.fromRGB(255, 123, 112))
+        label(roof, "SNACKS", 110, 32)
+    elseif kind == "Palm" then
+        part(model, "Trunk", Vector3.new(0.7, 6, 0.7),
+            CFrame.new(center + Vector3.new(0, 3, 0)), Color3.fromRGB(135, 92, 65), Enum.Material.Wood)
+        for angle = 0, 300, 60 do
+            local direction = CFrame.Angles(0, math.rad(angle), math.rad(28))
+            part(model, "Palm leaf", Vector3.new(0.6, 0.3, 5),
+                CFrame.new(center + Vector3.new(0, 6.2, 0)) * direction * CFrame.new(0, 0, -2),
+                Color3.fromRGB(57, 177, 99), Enum.Material.Grass)
+        end
+    end
+    return nil
+end
+
+local function renderSlide(plot, slide)
+    local model = Instance.new("Model")
+    model.Name = "Custom slide " .. slide.id
+    model:SetAttribute("SlideId", slide.id)
+    model.Parent = plot.builds
+    slide.model = model
+
+    local positions = slidePositions(plot, slide)
+    local color = paletteColor(slide.color)
+    local first = positions[1]
+    local tower = part(model, "Tower", Vector3.new(3.5, 23, 3.5),
+        CFrame.new(first.X, 12, first.Z), Color3.fromRGB(246, 246, 233))
+    tower:SetAttribute("SlideId", slide.id)
+    local platform = part(model, "Start platform", Vector3.new(8, 0.8, 8),
+        CFrame.new(first), Color3.fromRGB(28, 138, 159))
+    platform:SetAttribute("SlideId", slide.id)
+    local pad = part(model, "Ride here", Vector3.new(6, 0.5, 6),
+        CFrame.new(first.X, 0.45, first.Z), Color3.fromRGB(255, 206, 92))
+    pad:SetAttribute("SlideId", slide.id)
+    label(pad, "RIDE SLIDE", 130, 34)
+
+    local prompt = Instance.new("ProximityPrompt")
+    prompt.ActionText = "Ride"
+    prompt.ObjectText = "Custom waterslide"
+    prompt.KeyboardKeyCode = Enum.KeyCode.E
+    prompt.MaxActivationDistance = 11
+    prompt.RequiresLineOfSight = false
+    prompt.Parent = pad
+
+    prompt.Triggered:Connect(function(player)
+        if activeRides[player] then
+            return
+        end
+        local character = player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        if not root or not humanoid or humanoid.Health <= 0 then
+            return
+        end
+        activeRides[player] = true
+        task.spawn(function()
+            root.Anchored = true
+            humanoid.PlatformStand = true
+            root.CFrame = CFrame.new(positions[1] + Vector3.new(0, 3, 0))
+            for index = 2, #positions do
+                if not root.Parent or not model.Parent then
+                    break
+                end
+                local destination = positions[index] + Vector3.new(0, 3, 0)
+                local duration = math.max(0.38, (positions[index] - positions[index - 1]).Magnitude / 28)
+                local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+                    CFrame = CFrame.new(destination),
+                })
+                tween:Play()
+                tween.Completed:Wait()
+            end
+            if root.Parent then
+                root.Anchored = false
+            end
+            if humanoid.Parent then
+                humanoid.PlatformStand = false
+            end
+            activeRides[player] = nil
+        end)
+    end)
+
+    for index = 2, #positions do
+        local a = positions[index - 1]
+        local b = positions[index]
+        local length = (b - a).Magnitude
+        local frame = CFrame.lookAt((a + b) / 2, b)
+        local floor = part(model, "Slide floor", Vector3.new(6.2, 0.5, length + 0.3), frame, color)
+        floor:SetAttribute("SlideId", slide.id)
+        for side = -1, 1, 2 do
+            local rail = part(model, "Slide wall", Vector3.new(0.45, 2.6, length + 0.3),
+                frame * CFrame.new(side * 3, 1.25, 0), color)
+            rail:SetAttribute("SlideId", slide.id)
+        end
+    end
+
+    for index = 2, #positions - 1 do
+        local position = positions[index]
+        local support = part(model, "Slide support", Vector3.new(1.5, position.Y, 1.5),
+            CFrame.new(position.X, position.Y / 2, position.Z), Color3.fromRGB(236, 240, 228))
+        support:SetAttribute("SlideId", slide.id)
+    end
+
+    local finish = positions[#positions]
+    local pool = part(model, "Splash pool", Vector3.new(10, 0.4, 10),
+        CFrame.new(finish.X, 0.25, finish.Z), Color3.fromRGB(42, 183, 226), Enum.Material.Glass)
+    pool.Transparency = 0.18
+    pool:SetAttribute("SlideId", slide.id)
+end
+
+local function validateSlidePoints(points)
+    if type(points) ~= "table" or #points < Config.MinSlidePoints or #points > Config.MaxSlidePoints then
+        return false
+    end
+    local seen = {}
+    for index = 1, #points do
+        local node = points[index]
+        if type(node) ~= "table" or not validCell(node.x, node.z) then
+            return false
+        end
+        local key = Grid.key(node.x, node.z)
+        if seen[key] then
+            return false
+        end
+        seen[key] = true
+        if index > 1 then
+            local previous = points[index - 1]
+            local distance = math.sqrt((node.x - previous.x) ^ 2 + (node.z - previous.z) ^ 2)
+            if distance < 2 or distance > 8 then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function copySlidePoints(points)
+    local clean = {}
+    for index = 1, #points do
+        clean[index] = { x = points[index].x, z = points[index].z }
+    end
+    return clean
+end
+
+local function reachableSlide(plot)
+    for _, slide in plot.slides do
+        local route = Grid.routeToSlide(plot.cells, plot.entrance, slide.points[1], Config)
+        if route then
+            return slide, route
+        end
+    end
+    return nil, nil
+end
+
+local function statusFor(plot)
+    if not plot.entrance then
+        return "Place the entrance on the near edge of your plot."
+    end
+    if #plot.slides == 0 then
+        return "Build a slide. Then connect a queue to its tower."
+    end
+    local slide = reachableSlide(plot)
+    if not slide then
+        return "Guests need a path and queue connected to a slide tower."
+    end
+    if plot.open then
+        return "Park open! Guests are heading to your slides."
+    end
+    return "Ready to open! Guests will arrive right away."
+end
+
+local function sendState(plot, message, clearDraft)
+    if not plot.player.Parent then
+        return
+    end
+    updates:FireClient(plot.player, {
+        cash = plot.cash,
+        riders = plot.riders,
+        open = plot.open,
+        slides = #plot.slides,
+        status = statusFor(plot),
+        message = message,
+        clearDraft = clearDraft == true,
+    })
+end
+
+local function serialize(plot)
+    local cells = {}
+    for key, kind in plot.cells do
+        local location = plot.cellCoords[key]
+        table.insert(cells, { x = location.x, z = location.z, kind = kind })
+    end
+    local slides = {}
+    for _, slide in plot.slides do
+        table.insert(slides, { points = slide.points, color = slide.color })
+    end
+    return {
+        version = 1,
+        cash = plot.cash,
+        riders = plot.riders,
+        open = plot.open,
+        cells = cells,
+        slides = slides,
+    }
+end
+
+local function save(plot)
+    if not plot.dirty or not plot.saveEnabled then
+        return
+    end
+    if not store then
+        plot.player:SetAttribute("SaveAvailable", false)
+        return
+    end
+    local snapshot = serialize(plot)
+    local success, err = pcall(function()
+        store:SetAsync("player_" .. plot.player.UserId, snapshot)
+    end)
+    if success then
+        plot.dirty = false
+        plot.player:SetAttribute("SaveAvailable", true)
+    else
+        plot.player:SetAttribute("SaveAvailable", false)
+        warn("WataPak save failed: " .. tostring(err))
+    end
+end
+
+local function restore(plot, data)
+    if type(data) ~= "table" or data.version ~= 1 then
+        return
+    end
+    if type(data.cash) == "number" and data.cash == data.cash then
+        plot.cash = math.clamp(math.floor(data.cash), 0, 100000000)
+    end
+    if type(data.riders) == "number" and data.riders == data.riders then
+        plot.riders = math.clamp(math.floor(data.riders), 0, 100000000)
+    end
+    if type(data.cells) == "table" then
+        for _, entry in data.cells do
+            if type(entry) == "table" and validCell(entry.x, entry.z)
+                and (entry.kind == "Entrance" or entry.kind == "Path" or entry.kind == "Queue"
+                    or entry.kind == "Snack" or entry.kind == "Palm") then
+                local key = Grid.key(entry.x, entry.z)
+                if not plot.cells[key] and (entry.kind ~= "Entrance" or not plot.entrance) then
+                    plot.cells[key] = entry.kind
+                    plot.cellCoords[key] = { x = entry.x, z = entry.z }
+                    if entry.kind == "Entrance" then
+                        plot.entrance = { x = entry.x, z = entry.z }
+                    end
+                    renderTile(plot, entry.x, entry.z, entry.kind)
+                end
+            end
+        end
+    end
+    if type(data.slides) == "table" then
+        for _, entry in data.slides do
+            if type(entry) == "table" and validateSlidePoints(entry.points)
+                and #plot.slides < Config.MaxSlides then
+                local slide = {
+                    id = plot.nextSlideId,
+                    points = copySlidePoints(entry.points),
+                    color = Config.Palette[entry.color] and entry.color or 1,
+                }
+                plot.nextSlideId += 1
+                table.insert(plot.slides, slide)
+                renderSlide(plot, slide)
+            end
+        end
+    end
+    plot.open = data.open == true and reachableSlide(plot) ~= nil
+end
+
+local function allocateSlot()
+    for slot = 1, 6 do
+        if not occupiedSlots[slot] then
+            occupiedSlots[slot] = true
+            return slot
+        end
+    end
+    return nil
+end
+
+local function createPlot(player, slot)
+    local originX = (slot - 1) * Config.PlotSpacing
+    local model = Instance.new("Model")
+    model.Name = "Park_" .. player.UserId
+    model:SetAttribute("OwnerUserId", player.UserId)
+    model.Parent = world
+    local builds = Instance.new("Folder")
+    builds.Name = "Builds"
+    builds.Parent = model
+    local guests = Instance.new("Folder")
+    guests.Name = "Guests"
+    guests.Parent = model
+    part(model, "Sand plot", Vector3.new(Config.PlotSize, 2, Config.PlotSize),
+        CFrame.new(originX, -1, 0), Color3.fromRGB(244, 220, 158), Enum.Material.Sand)
+    part(model, "Boardwalk", Vector3.new(20, 0.4, 10),
+        CFrame.new(originX, 0.25, 45), Color3.fromRGB(171, 117, 81), Enum.Material.WoodPlanks)
+    local sign = part(model, "Park sign", Vector3.new(5, 3, 0.5),
+        CFrame.new(originX, 3, 40), Color3.fromRGB(28, 138, 159))
+    label(sign, player.DisplayName .. "'s park", 210, 44)
+
+    local plot = {
+        player = player,
+        slot = slot,
+        originX = originX,
+        model = model,
+        builds = builds,
+        guests = guests,
+        tileModels = {},
+        cells = {},
+        cellCoords = {},
+        entrance = nil,
+        slides = {},
+        nextSlideId = 1,
+        cash = Config.StartCash,
+        riders = 0,
+        open = false,
+        active = true,
+        ready = false,
+        dirty = false,
+        saveEnabled = false,
+        guestCount = 0,
+        queueCount = 0,
+    }
+    plots[player] = plot
+    player:SetAttribute("PlotOriginX", originX)
+    player:SetAttribute("SaveAvailable", store ~= nil)
+
+    local function positionCharacter(character)
+        local root = character:WaitForChild("HumanoidRootPart", 10)
+        if root then
+            character:PivotTo(CFrame.new(originX, 5, 46))
+        end
+    end
+    player.CharacterAdded:Connect(positionCharacter)
+    if player.Character then
+        task.spawn(positionCharacter, player.Character)
+    end
+
+    if store then
+        local success, data = pcall(function()
+            return store:GetAsync("player_" .. player.UserId)
+        end)
+        if success then
+            restore(plot, data)
+            plot.saveEnabled = true
+        else
+            player:SetAttribute("SaveAvailable", false)
+            warn("WataPak load failed; using a temporary park: " .. tostring(data))
+        end
+    else
+        player:SetAttribute("SaveAvailable", false)
+    end
+
+    plot.ready = true
+    player:SetAttribute("ParkReady", true)
+    sendState(plot)
+    return plot
+end
+
+local function bubble(guest, words)
+    local gui, textLabel = label(guest, words, 185, 43)
+    task.delay(2.3, function()
+        if gui.Parent then
+            gui:Destroy()
+        end
+    end)
+    return textLabel
+end
+
+local function moveGuest(guest, destination, duration)
+    if not guest.Parent then
+        return
+    end
+    local tween = TweenService:Create(guest, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+        Position = destination,
+    })
+    tween:Play()
+    tween.Completed:Wait()
+end
+
+local function spawnGuest(plot)
+    if not plot.active or not plot.entrance or plot.guestCount >= 8 then
+        return
+    end
+    plot.guestCount += 1
+    task.spawn(function()
+        local entrance = plot.entrance
+        local guest = part(plot.guests, "Guest", Vector3.new(1.9, 2.5, 1.9),
+            CFrame.new(point(plot, entrance.x, entrance.z, 2.2)),
+            Color3.fromHSV(math.random(), 0.55, 0.97))
+        guest.Shape = Enum.PartType.Ball
+        guest.CanCollide = false
+        local slide, route = reachableSlide(plot)
+        if not slide or not route then
+            bubble(guest, "How do I reach a slide?")
+            task.wait(2.3)
+        else
+            plot.cash += 10
+            plot.dirty = true
+            sendState(plot)
+            for _, step in route do
+                if not plot.active or not guest.Parent then
+                    break
+                end
+                moveGuest(guest, point(plot, step.x, step.z, 2.2), 0.31)
+            end
+            if plot.active and guest.Parent and slide.model.Parent then
+                plot.queueCount += 1
+                if plot.queueCount >= 3 then
+                    bubble(guest, "This line is long!")
+                end
+                task.wait(1.3 + plot.queueCount * 0.35)
+                plot.queueCount = math.max(0, plot.queueCount - 1)
+                local positions = slidePositions(plot, slide)
+                moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), 0.5)
+                for index = 2, #positions do
+                    if not plot.active or not guest.Parent or not slide.model.Parent then
+                        break
+                    end
+                    local duration = math.max(0.28, (positions[index] - positions[index - 1]).Magnitude / 32)
+                    moveGuest(guest, positions[index] + Vector3.new(0, 2, 0), duration)
+                end
+                if plot.active and guest.Parent and slide.model.Parent then
+                    plot.cash += 15
+                    plot.riders += 1
+                    if Grid.hasSnackByRoute(plot.cells, route) then
+                        plot.cash += 8
+                        bubble(guest, "Snack break!")
+                    else
+                        bubble(guest, "That was fun! I'm hungry.")
+                    end
+                    plot.dirty = true
+                    sendState(plot)
+                    task.wait(2)
+                end
+            end
+        end
+        guest:Destroy()
+        plot.guestCount = math.max(0, plot.guestCount - 1)
+    end)
+end
+
+local function guestLoop(plot)
+    while plot.active do
+        task.wait(2.4)
+        if plot.open then
+            spawnGuest(plot)
+        end
+    end
+end
+
+local function placeTile(plot, payload)
+    local kind = payload.kind
+    local x, z = payload.x, payload.z
+    if not validCell(x, z) or (kind ~= "Entrance" and kind ~= "Path" and kind ~= "Queue"
+        and kind ~= "Snack" and kind ~= "Palm") then
+        return "Invalid placement."
+    end
+    if kind == "Entrance" and (plot.entrance or z ~= Config.MaxCell) then
+        return "Place one entrance along the near edge."
+    end
+    local key = Grid.key(x, z)
+    if plot.cells[key] then
+        return "That space is occupied. Use Erase to change it."
+    end
+    local price = Config.Prices[kind]
+    if plot.cash < price then
+        return "Not enough park cash yet."
+    end
+    plot.cash -= price
+    plot.cells[key] = kind
+    plot.cellCoords[key] = { x = x, z = z }
+    if kind == "Entrance" then
+        plot.entrance = { x = x, z = z }
+    end
+    renderTile(plot, x, z, kind)
+    plot.dirty = true
+    return kind .. " placed."
+end
+
+local function removeTile(plot, payload)
+    if not validCell(payload.x, payload.z) then
+        return "Invalid location."
+    end
+    local key = Grid.key(payload.x, payload.z)
+    local kind = plot.cells[key]
+    if not kind then
+        return "Nothing to erase here."
+    end
+    if kind == "Entrance" then
+        plot.entrance = nil
+    end
+    plot.cells[key] = nil
+    plot.cellCoords[key] = nil
+    plot.cash += math.floor(Config.Prices[kind] / 2)
+    if plot.tileModels[key] then
+        plot.tileModels[key]:Destroy()
+        plot.tileModels[key] = nil
+    end
+    plot.dirty = true
+    return kind .. " removed."
+end
+
+local function addSlide(plot, payload)
+    if #plot.slides >= Config.MaxSlides then
+        return "This prototype supports up to four slides.", false
+    end
+    if not validateSlidePoints(payload.points) then
+        return "Use 3–7 points, spaced 8–32 studs apart.", false
+    end
+    local first = payload.points[1]
+    if plot.cells[Grid.key(first.x, first.z)] then
+        return "The slide tower needs an empty tile.", false
+    end
+    for _, existing in plot.slides do
+        local tower = existing.points[1]
+        if tower.x == first.x and tower.z == first.z then
+            return "A slide tower already occupies that tile.", false
+        end
+    end
+    local price = Config.SlidePrice(#payload.points)
+    if plot.cash < price then
+        return "Not enough park cash for this slide.", false
+    end
+    plot.cash -= price
+    local color = isGridNumber(payload.color) and Config.Palette[payload.color] and payload.color or 1
+    local slide = {
+        id = plot.nextSlideId,
+        points = copySlidePoints(payload.points),
+        color = color,
+    }
+    plot.nextSlideId += 1
+    table.insert(plot.slides, slide)
+    renderSlide(plot, slide)
+    plot.dirty = true
+    return "Custom slide built! Connect a queue to its tower.", true
+end
+
+local function findSlide(plot, id)
+    for index, slide in plot.slides do
+        if slide.id == id then
+            return slide, index
+        end
+    end
+    return nil, nil
+end
+
+actions.OnServerEvent:Connect(function(player, payload)
+    local plot = plots[player]
+    if not plot or not plot.ready or type(payload) ~= "table" then
+        return
+    end
+    if payload.type == "RequestState" then
+        sendState(plot)
+        return
+    end
+    local now = os.clock()
+    if now - (lastAction[player] or 0) < 0.08 then
+        return
+    end
+    lastAction[player] = now
+
+    local message
+    local clearDraft = false
+    if payload.type == "Place" then
+        message = placeTile(plot, payload)
+    elseif payload.type == "Erase" then
+        if isGridNumber(payload.slideId) then
+            local slide, index = findSlide(plot, payload.slideId)
+            if slide then
+                plot.cash += math.floor(Config.SlidePrice(#slide.points) / 2)
+                slide.model:Destroy()
+                table.remove(plot.slides, index)
+                plot.dirty = true
+                message = "Slide removed."
+            else
+                message = "Slide not found."
+            end
+        else
+            message = removeTile(plot, payload)
+        end
+    elseif payload.type == "AddSlide" then
+        message, clearDraft = addSlide(plot, payload)
+    elseif payload.type == "Recolor" then
+        local slide = isGridNumber(payload.slideId) and findSlide(plot, payload.slideId) or nil
+        if slide and isGridNumber(payload.color) and Config.Palette[payload.color] then
+            slide.color = payload.color
+            for _, item in slide.model:GetDescendants() do
+                if item:IsA("BasePart") and (item.Name == "Slide floor" or item.Name == "Slide wall") then
+                    item.Color = paletteColor(slide.color)
+                end
+            end
+            plot.dirty = true
+            message = "Slide color updated."
+        else
+            message = "Select a slide and a color first."
+        end
+    elseif payload.type == "Open" then
+        if payload.value ~= true then
+            plot.open = false
+            plot.dirty = true
+            message = "Park closed."
+        elseif not plot.entrance or #plot.slides == 0 or not reachableSlide(plot) then
+            message = "Connect the entrance, path, queue, and slide first."
+        else
+            plot.open = true
+            plot.dirty = true
+            message = "Gates open!"
+        end
+    else
+        return
+    end
+    sendState(plot, message, clearDraft)
+end)
+
+local function onPlayerAdded(player)
+    if plots[player] or startingPlayers[player] then
+        return
+    end
+    startingPlayers[player] = true
+    local slot = allocateSlot()
+    if not slot then
+        startingPlayers[player] = nil
+        player:Kick("This prototype server is full. Please join another server.")
+        return
+    end
+    local plot = createPlot(player, slot)
+    startingPlayers[player] = nil
+    task.spawn(guestLoop, plot)
+    task.spawn(function()
+        while plot.active do
+            task.wait(45)
+            if plot.active then
+                save(plot)
+            end
+        end
+    end)
+end
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+for _, player in Players:GetPlayers() do
+    task.spawn(onPlayerAdded, player)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+    local plot = plots[player]
+    if not plot then
+        return
+    end
+    plot.active = false
+    save(plot)
+    occupiedSlots[plot.slot] = nil
+    plots[player] = nil
+    lastAction[player] = nil
+    activeRides[player] = nil
+    plot.model:Destroy()
+end)
+
+game:BindToClose(function()
+    for _, plot in plots do
+        save(plot)
+    end
+end)

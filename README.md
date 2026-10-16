@@ -1,0 +1,31 @@
+# WataPak
+
+An early Roblox water park builder. The first playable loop is about shaping a custom slide, laying out a park that guests can navigate, and watching them use what you built.
+
+## Play the prototype
+
+1. Sign in to **Roblox Studio** and open [`WataPak.rbxlx`](WataPak.rbxlx).
+2. Press **Play**. Roblox Studio creates your sandy park plot and shows the blueprint camera.
+3. Put the **Entrance** on the near edge. Lay **Path** tiles inward, then **Queue** tiles next to the future slide tower.
+4. Select **Custom slide** and tap 3–7 points. The first point is the tower; each following point shapes the slide. Choose a color and press **Build Slide**.
+5. Press **Open Gates**. Guests arrive, follow reachable paths, queue, ride, react to long lines or missing snacks, and earn park cash. Use **Explore** to walk the park and ride the slide yourself.
+
+The build UI also supports snack bars, palms, recoloring a slide, and erasing tiles or slides for a partial refund. Each player gets a separate plot. The catalogue shows the planned wave pool, lazy river, and water show, but these are not playable yet.
+
+## Source workflow
+
+Roblox Studio uses [Rojo](https://rojo.space/docs/v7/getting-started/new-game/) to build the place file from this repository:
+
+```sh
+rojo build default.project.json -o WataPak.rbxlx
+luau tests/grid.luau
+```
+
+Edit the Luau files under `src/`, rebuild, and reopen the place file. The `.rbxlx` file is included for a simple first run. The project does not require the Rojo Studio plugin unless you want live syncing.
+
+## Current boundaries
+
+- This is a prototype of the **slide design and guest path** loop, not feature parity with Theme Park Tycoon 2.
+- Slides use straight 3D segments between chosen points and a guided ride. Curved tube geometry, slide physics, building architecture tools, co-building permissions, and the large attractions are future work.
+- Park saving uses Roblox DataStore after publishing. An unpublished Studio test may show **SESSION ONLY · not saved** when DataStore is unavailable.
+- No Robux products or passes are wired in. Test the building experience with players before choosing monetization.
