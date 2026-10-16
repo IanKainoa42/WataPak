@@ -13,6 +13,17 @@ for x = config.MinCell, config.MaxCell do
 end
 assert(Grid.firstFreeEntranceX(crowdedEdge, config) == nil, "quick entrance should report a full edge")
 
+local stroke = Grid.lineCells(0, 0, 4, 2)
+assert(#stroke == 7, "a drag should include every orthogonal step")
+assert(stroke[1].x == 0 and stroke[1].z == 0, "a drag should start under the cursor")
+assert(stroke[#stroke].x == 4 and stroke[#stroke].z == 2, "a drag should end under the cursor")
+for index = 2, #stroke do
+    local previous, current = stroke[index - 1], stroke[index]
+    assert(math.abs(current.x - previous.x) + math.abs(current.z - previous.z) == 1,
+        "a drag should never leave diagonal gaps")
+end
+assert(#Grid.lineCells(2, -1, 2, -1) == 1, "a click should place one tile")
+
 local cells = {
     [Grid.key(0, 9)] = "Entrance",
     [Grid.key(0, 8)] = "Path",

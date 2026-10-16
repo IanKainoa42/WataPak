@@ -6,17 +6,17 @@ An early Roblox water park builder. The first playable loop is about shaping a c
 
 1. Sign in to **Roblox Studio** and open [`WataPak.rbxlx`](WataPak.rbxlx).
 2. Press **Play**. Roblox Studio creates your sandy park plot and shows the blueprint camera.
-3. Click **Place Entrance** at the bottom of the game to add a free gate by the boardwalk. To choose its position yourself, select **Entrance** and click anywhere on the sand; the gate snaps to that spot along the boardwalk. Lay **Path** tiles inward, then **Queue** tiles next to the future slide tower.
+3. Click **Place Entrance** at the bottom of the game to add a free gate by the boardwalk. To choose its position yourself, select **Entrance** and click anywhere on the sand; the gate snaps to that spot along the boardwalk. Click or drag to paint **Path** tiles inward, then **Queue** tiles next to the future slide tower.
 4. Select **Custom slide** and tap 3–7 points. The first point is the tower; each following point shapes the slide. Choose a color and press **Build Slide**.
-5. Press **Open Gates**. Guests arrive, follow reachable paths, queue, ride, react to long lines or missing snacks, and earn park cash. Use **Explore** to walk the park and ride the slide yourself.
+5. Press **Test Ride** as soon as a slide is built. The camera follows its turns automatically. Press **Open Gates** once the entrance, path, and queue connect; guests then arrive, ride, and earn park cash.
 
 The build UI also supports snack bars, palms, recoloring a slide, and erasing tiles or slides for a partial refund. Each player gets a separate plot. The catalogue shows the planned wave pool, lazy river, and water show, but these are not playable yet.
 
 ## Controls
 
-- **Build view:** left-click sand to place the selected item. Right-drag or use the on-screen arrows to move across the plot. Scroll or use **+ / −** to zoom. **Center** resets the view.
+- **Build view:** left-click sand to place the selected item; drag to paint paths or queues. The preview uses the same cursor position as placement. Right-drag or use the on-screen arrows to move across the plot. Scroll or use **+ / −** to zoom. **Center** resets the view.
 - **Panels:** **Tools** hides or shows the build list. **Future** opens the locked-attractions list. **Help** shows the control guide. The Slide Lab appears when a slide tool needs it.
-- **Explore view:** click **Explore** to walk with **WASD** and look with the mouse. Click **Build** to return to the overhead view.
+- **Explore view:** click **Explore** to walk with **WASD** and look with the mouse. Click **Test Ride** or use the slide's ride prompt for an automatic follow camera. Click **Build** to return to the overhead view after riding.
 
 ## Source workflow
 

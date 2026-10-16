@@ -38,6 +38,28 @@ function Grid.adjacent(x, z)
     }
 end
 
+-- Connect two cursor samples with edge-sharing cells, even when input events skip tiles.
+function Grid.lineCells(startX, startZ, endX, endZ)
+    local cells = { { x = startX, z = startZ } }
+    local dx, dz = endX - startX, endZ - startZ
+    local countX, countZ = math.abs(dx), math.abs(dz)
+    local stepX, stepZ = dx >= 0 and 1 or -1, dz >= 0 and 1 or -1
+    local walkedX, walkedZ = 0, 0
+    local x, z = startX, startZ
+    while walkedX < countX or walkedZ < countZ do
+        if walkedX < countX and (walkedZ == countZ
+            or (walkedX + 0.5) / countX <= (walkedZ + 0.5) / countZ) then
+            walkedX += 1
+            x += stepX
+        else
+            walkedZ += 1
+            z += stepZ
+        end
+        table.insert(cells, { x = x, z = z })
+    end
+    return cells
+end
+
 -- Guests can reach a slide only through walkable tiles, ending on a queue tile.
 function Grid.routeToSlide(cells, entrance, slideStart, config)
     if not entrance then

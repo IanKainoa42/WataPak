@@ -15,6 +15,7 @@ local BuildCamera = require(ReplicatedStorage.Shared:WaitForChild("BuildCamera")
 local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
 local actions = remotes:WaitForChild("Actions")
 local updates = remotes:WaitForChild("Updates")
+local rideCamera = remotes:WaitForChild("RideCamera")
 
 local navy = Color3.fromRGB(15, 36, 52)
 local panelColor = Color3.fromRGB(24, 57, 73)
@@ -35,6 +36,10 @@ local menuOpen = true
 local catalogOpen = false
 local helpOpen = true
 local draggingMap = false
+local strokeCells = nil
+local strokeKeys = nil
+local rideActive = false
+local rideDirection = Vector3.new(0, 0, -1)
 local viewX, viewZ, viewZoom = BuildCamera.reset()
 local placeButtons = {}
 local colorButtons = {}
@@ -179,6 +184,10 @@ local hintLabel = makeLabel(bottom, "Hint", "Build an entrance, shape a slide, a
 local openButton = makeButton(bottom, "Open gates", "OPEN GATES", UDim2.fromOffset(188, 48),
     UDim2.new(1, -204, 0, 14), gold)
 openButton.TextColor3 = navy
+local testRideButton = makeButton(bottom, "Test ride", "TEST RIDE", UDim2.fromOffset(132, 48),
+    UDim2.new(1, -346, 0, 14), aqua)
+testRideButton.TextColor3 = navy
+testRideButton.Visible = false
 
 local toast = makeLabel(gui, "Toast", "", UDim2.fromOffset(340, 32), UDim2.new(0.5, -170, 0, 98), 16, gold)
 toast.TextXAlignment = Enum.TextXAlignment.Center
@@ -197,7 +206,7 @@ local panDownButton = makeButton(cameraBar, "Pan down", "▼", UDim2.fromOffset(
 local panRightButton = makeButton(cameraBar, "Pan right", "▶", UDim2.fromOffset(40, 30), UDim2.fromOffset(218, 43), panelColor)
 
 local helpPanel = makeFrame(gui, "How to move", UDim2.fromOffset(354, 126), UDim2.new(0.5, -177, 0, 188), navy)
-makeLabel(helpPanel, "Controls", "BUILD  Right-drag or use arrows to move the view. Scroll or use + / − to zoom. Left-click sand to place.\n\nEXPLORE  Click EXPLORE, then use WASD to walk and the mouse to look. Click BUILD to return.",
+makeLabel(helpPanel, "Controls", "BUILD  Right-drag or use arrows to move the view. Scroll or use + / − to zoom. Click to place; drag to paint paths and queues.\n\nEXPLORE  WASD to walk, mouse to look. TEST RIDE follows your newest slide automatically.",
     UDim2.new(1, -24, 1, -18), UDim2.fromOffset(12, 9), 12, pale)
 
 local ghost = Instance.new("Part")
@@ -214,6 +223,16 @@ ghost.Parent = workspace
 local draftFolder = Instance.new("Folder")
 draftFolder.Name = "Local slide draft"
 draftFolder.Parent = workspace
+
+local strokeFolder = Instance.new("Folder")
+strokeFolder.Name = "Local path drag"
+strokeFolder.Parent = workspace
+
+local function clearStroke()
+    strokeCells = nil
+    strokeKeys = nil
+    strokeFolder:ClearAllChildren()
+end
 
 local function note(words)
     toast.Text = words or ""
@@ -255,6 +274,8 @@ local function refreshHint()
         hintLabel.Text = "Tap a tile or slide to remove it. Half its cost is refunded."
     elseif currentTool == "Entrance" then
         hintLabel.Text = "Entrance built. Use Erase if you want to move it."
+    elseif currentTool == "Path" or currentTool == "Queue" then
+        hintLabel.Text = "Click or drag across tiles to paint " .. string.lower(currentTool) .. "."
     else
         hintLabel.Text = "Tap a space on your plot to place " .. string.lower(currentTool) .. "."
     end
@@ -371,16 +392,19 @@ local function applyLayout()
         undoButton.TextSize = 11
         future.Size = UDim2.new(1, -20, 0, 176)
         future.Position = UDim2.new(0, 10, 1, -268)
-        bottom.Size = UDim2.new(1, -20, 0, 82)
-        bottom.Position = UDim2.new(0, 10, 1, -90)
-        statusLabel.Size = UDim2.new(1, -148, 0, 38)
+        bottom.Size = UDim2.new(1, -20, 0, 116)
+        bottom.Position = UDim2.new(0, 10, 1, -124)
+        statusLabel.Size = UDim2.new(1, -32, 0, 34)
         statusLabel.TextSize = 12
-        hintLabel.Size = UDim2.new(1, -148, 0, 25)
-        hintLabel.Position = UDim2.fromOffset(16, 48)
+        hintLabel.Size = UDim2.new(1, -32, 0, 24)
+        hintLabel.Position = UDim2.fromOffset(16, 37)
         hintLabel.TextSize = 10
-        openButton.Size = UDim2.fromOffset(126, 46)
-        openButton.Position = UDim2.new(1, -138, 0, 18)
+        openButton.Size = UDim2.new(0.5, -20, 0, 42)
+        openButton.Position = UDim2.new(0.5, 4, 0, 67)
         openButton.TextSize = 12
+        testRideButton.Size = UDim2.new(0.5, -20, 0, 42)
+        testRideButton.Position = UDim2.fromOffset(12, 67)
+        testRideButton.TextSize = 12
         toast.Position = UDim2.new(0.5, -170, 0, 89)
     else
         toolsToggle.Position = UDim2.fromOffset(12, 102)
@@ -424,22 +448,29 @@ local function applyLayout()
         future.Position = UDim2.new(1, -226, 0, 148)
         bottom.Size = UDim2.new(1, -24, 0, 76)
         bottom.Position = UDim2.new(0, 12, 1, -88)
-        statusLabel.Size = UDim2.new(1, -230, 0, 28)
+        statusLabel.Size = UDim2.new(1, -370, 0, 28)
         statusLabel.TextSize = 15
-        hintLabel.Size = UDim2.new(1, -230, 0, 24)
+        hintLabel.Size = UDim2.new(1, -370, 0, 24)
         hintLabel.Position = UDim2.fromOffset(16, 42)
         hintLabel.TextSize = 12
         openButton.Size = UDim2.fromOffset(188, 48)
         openButton.Position = UDim2.new(1, -204, 0, 14)
         openButton.TextSize = 15
+        testRideButton.Size = UDim2.fromOffset(132, 48)
+        testRideButton.Position = UDim2.new(1, -346, 0, 14)
+        testRideButton.TextSize = 15
         toast.Position = UDim2.new(0.5, -170, 0, 98)
     end
     refreshPanels()
 end
 
 local function setBuildMode(value)
+    if rideActive then
+        return
+    end
     buildMode = value
     draggingMap = false
+    clearStroke()
     refreshPanels()
     ghost.Transparency = value and 0.46 or 1
     draftFolder.Parent = value and workspace or nil
@@ -546,6 +577,14 @@ openButton.MouseButton1Click:Connect(function()
     end
 end)
 
+testRideButton.MouseButton1Click:Connect(function()
+    if rideActive then
+        return
+    end
+    setBuildMode(false)
+    actions:FireServer({ type = "TestRide" })
+end)
+
 local function cellAt(screenPosition)
     if not originX then
         return nil, nil
@@ -565,6 +604,53 @@ local function cellAt(screenPosition)
         return nil, nil
     end
     return x, z
+end
+
+local function addStrokeAt(screenPosition)
+    if not strokeCells then
+        return
+    end
+    local x, z = cellAt(screenPosition)
+    if not x then
+        return
+    end
+    local last = strokeCells[#strokeCells]
+    local segment = last and Grid.lineCells(last.x, last.z, x, z) or { { x = x, z = z } }
+    for index = last and 2 or 1, #segment do
+        if #strokeCells >= 128 then
+            return
+        end
+        local cell = segment[index]
+        table.insert(strokeCells, cell)
+        local key = Grid.key(cell.x, cell.z)
+        if not strokeKeys[key] then
+            strokeKeys[key] = true
+            local marker = Instance.new("Part")
+            marker.Name = "Drag preview"
+            marker.Size = Vector3.new(Config.CellSize - 0.2, 0.28, Config.CellSize - 0.2)
+            marker.Position = Vector3.new(originX + cell.x * Config.CellSize, 0.42,
+                cell.z * Config.CellSize)
+            marker.Anchored = true
+            marker.CanCollide = false
+            marker.CanTouch = false
+            marker.CanQuery = false
+            marker.Transparency = 0.42
+            marker.Material = Enum.Material.Neon
+            marker.Color = currentTool == "Path" and aqua or gold
+            marker.Parent = strokeFolder
+        end
+    end
+end
+
+local function finishStroke()
+    if not strokeCells then
+        return
+    end
+    local cells = strokeCells
+    clearStroke()
+    if #cells > 0 then
+        actions:FireServer({ type = "PlaceStroke", kind = currentTool, cells = cells })
+    end
 end
 
 local function slideIdAt(screenPosition)
@@ -646,12 +732,22 @@ UserInputService.InputBegan:Connect(function(input, processed)
     if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
         return
     end
-    placeAt(Vector2.new(input.Position.X, input.Position.Y))
+    local position = UserInputService:GetMouseLocation()
+    if currentTool == "Path" or currentTool == "Queue" then
+        strokeCells = {}
+        strokeKeys = {}
+        addStrokeAt(position)
+    else
+        placeAt(position)
+    end
 end)
 
 UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton2 then
         draggingMap = false
+    elseif input.UserInputType == Enum.UserInputType.MouseButton1 and strokeCells then
+        addStrokeAt(UserInputService:GetMouseLocation())
+        finishStroke()
     end
 end)
 
@@ -661,6 +757,8 @@ UserInputService.InputChanged:Connect(function(input, processed)
     end
     if input.UserInputType == Enum.UserInputType.MouseMovement and draggingMap then
         panView(input.Delta.X, input.Delta.Y)
+    elseif input.UserInputType == Enum.UserInputType.MouseMovement and strokeCells then
+        addStrokeAt(UserInputService:GetMouseLocation())
     elseif input.UserInputType == Enum.UserInputType.MouseWheel and not processed then
         viewZoom = BuildCamera.zoom(viewZoom, input.Position.Z)
     end
@@ -680,6 +778,7 @@ updates.OnClientEvent:Connect(function(state)
     riderLabel.Text = tostring(state.riders or 0) .. " riders"
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true
+    testRideButton.Visible = (state.slides or 0) > 0
     if hasEntrance and currentTool == "Entrance" then
         currentTool = "Path"
         refreshSelections()
@@ -694,6 +793,26 @@ updates.OnClientEvent:Connect(function(state)
     if state.clearDraft then
         table.clear(slideDraft)
         refreshDraftVisuals()
+    end
+end)
+
+rideCamera.OnClientEvent:Connect(function(action, direction)
+    if action == "Start" then
+        setBuildMode(false)
+        rideActive = true
+        rideDirection = direction
+        camera.CameraType = Enum.CameraType.Scriptable
+        hintLabel.Text = "Test ride: the camera follows every turn. You can build again when it ends."
+    elseif action == "Segment" and rideActive then
+        rideDirection = direction
+    elseif action == "Stop" then
+        rideActive = false
+        camera.CameraType = Enum.CameraType.Custom
+        local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            camera.CameraSubject = humanoid
+        end
+        refreshHint()
     end
 end)
 
@@ -716,7 +835,23 @@ setBuildMode(true)
 applyLayout()
 camera:GetPropertyChangedSignal("ViewportSize"):Connect(applyLayout)
 
-RunService.RenderStepped:Connect(function()
+RunService.RenderStepped:Connect(function(deltaTime)
+    if rideActive then
+        local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        if root then
+            camera.CameraType = Enum.CameraType.Scriptable
+            local flat = Vector3.new(rideDirection.X, 0, rideDirection.Z)
+            if flat.Magnitude < 0.001 then
+                flat = Vector3.new(0, 0, -1)
+            end
+            flat = flat.Unit
+            local focus = root.Position + Vector3.new(0, 1.5, 0)
+            local desired = CFrame.lookAt(focus - flat * 11 + Vector3.new(0, 5, 0),
+                focus + flat * 5)
+            camera.CFrame = camera.CFrame:Lerp(desired, math.min(1, deltaTime * 7))
+        end
+        return
+    end
     if not buildMode or not originX then
         return
     end

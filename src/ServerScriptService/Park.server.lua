@@ -19,6 +19,10 @@ local updates = Instance.new("RemoteEvent")
 updates.Name = "Updates"
 updates.Parent = remotes
 
+local rideCamera = Instance.new("RemoteEvent")
+rideCamera.Name = "RideCamera"
+rideCamera.Parent = remotes
+
 local world = Instance.new("Folder")
 world.Name = "WataPakWorld"
 world.Parent = workspace
@@ -152,6 +156,53 @@ local function renderTile(plot, gx, gz, kind)
     return nil
 end
 
+local function ridePlayer(plot, slide, player)
+    if activeRides[player] or not slide.model or not slide.model.Parent then
+        return false
+    end
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not root or not humanoid or humanoid.Health <= 0 then
+        return false
+    end
+    local positions = slidePositions(plot, slide)
+    activeRides[player] = true
+    task.spawn(function()
+        root.Anchored = true
+        humanoid.PlatformStand = true
+        local firstDirection = (positions[2] - positions[1]).Unit
+        root.CFrame = CFrame.lookAt(positions[1] + Vector3.new(0, 3, 0),
+            positions[1] + Vector3.new(0, 3, 0) + firstDirection)
+        rideCamera:FireClient(player, "Start", firstDirection)
+        for index = 2, #positions do
+            if not root.Parent or not slide.model.Parent or humanoid.Health <= 0 then
+                break
+            end
+            local direction = (positions[index] - positions[index - 1]).Unit
+            rideCamera:FireClient(player, "Segment", direction)
+            local destination = positions[index] + Vector3.new(0, 3, 0)
+            local duration = math.max(0.38, (positions[index] - positions[index - 1]).Magnitude / 28)
+            local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+                CFrame = CFrame.lookAt(destination, destination + direction),
+            })
+            tween:Play()
+            tween.Completed:Wait()
+        end
+        if root.Parent then
+            root.Anchored = false
+        end
+        if humanoid.Parent then
+            humanoid.PlatformStand = false
+        end
+        if player.Parent then
+            rideCamera:FireClient(player, "Stop")
+        end
+        activeRides[player] = nil
+    end)
+    return true
+end
+
 local function renderSlide(plot, slide)
     local model = Instance.new("Model")
     model.Name = "Custom slide " .. slide.id
@@ -181,41 +232,8 @@ local function renderSlide(plot, slide)
     prompt.RequiresLineOfSight = false
     prompt.Parent = pad
 
-    prompt.Triggered:Connect(function(player)
-        if activeRides[player] then
-            return
-        end
-        local character = player.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-        if not root or not humanoid or humanoid.Health <= 0 then
-            return
-        end
-        activeRides[player] = true
-        task.spawn(function()
-            root.Anchored = true
-            humanoid.PlatformStand = true
-            root.CFrame = CFrame.new(positions[1] + Vector3.new(0, 3, 0))
-            for index = 2, #positions do
-                if not root.Parent or not model.Parent then
-                    break
-                end
-                local destination = positions[index] + Vector3.new(0, 3, 0)
-                local duration = math.max(0.38, (positions[index] - positions[index - 1]).Magnitude / 28)
-                local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
-                    CFrame = CFrame.new(destination),
-                })
-                tween:Play()
-                tween.Completed:Wait()
-            end
-            if root.Parent then
-                root.Anchored = false
-            end
-            if humanoid.Parent then
-                humanoid.PlatformStand = false
-            end
-            activeRides[player] = nil
-        end)
+    prompt.Triggered:Connect(function(rider)
+        ridePlayer(plot, slide, rider)
     end)
 
     for index = 2, #positions do
@@ -617,6 +635,38 @@ local function placeTile(plot, payload)
     return kind .. " placed."
 end
 
+local function placeStroke(plot, payload)
+    if (payload.kind ~= "Path" and payload.kind ~= "Queue")
+        or type(payload.cells) ~= "table" or #payload.cells == 0 or #payload.cells > 128 then
+        return "Invalid path drag."
+    end
+    local previous
+    for _, cell in payload.cells do
+        if type(cell) ~= "table" or not validCell(cell.x, cell.z) then
+            return "Invalid path drag."
+        end
+        if previous and math.abs(cell.x - previous.x) + math.abs(cell.z - previous.z) ~= 1 then
+            return "Drag across neighboring tiles."
+        end
+        previous = cell
+    end
+    local placed = 0
+    for _, cell in payload.cells do
+        if not plot.cells[Grid.key(cell.x, cell.z)] then
+            if plot.cash < Config.Prices[payload.kind] then
+                break
+            end
+            placeTile(plot, { kind = payload.kind, x = cell.x, z = cell.z })
+            placed += 1
+        end
+    end
+    if placed == 0 then
+        return plot.cash < Config.Prices[payload.kind] and "Not enough park cash yet."
+            or "Those tiles are already occupied."
+    end
+    return placed .. " " .. string.lower(payload.kind) .. " tile(s) placed."
+end
+
 local function removeTile(plot, payload)
     if not validCell(payload.x, payload.z) then
         return "Invalid location."
@@ -711,6 +761,13 @@ actions.OnServerEvent:Connect(function(player, payload)
         end
     elseif payload.type == "Place" then
         message = placeTile(plot, payload)
+    elseif payload.type == "PlaceStroke" then
+        message = placeStroke(plot, payload)
+    elseif payload.type == "TestRide" then
+        local slide = plot.slides[#plot.slides]
+        message = not slide and "Build a slide first."
+            or ridePlayer(plot, slide, player) and "Test riding your newest slide!"
+            or "Wait until your current ride ends."
     elseif payload.type == "Erase" then
         if isGridNumber(payload.slideId) then
             local slide, index = findSlide(plot, payload.slideId)
