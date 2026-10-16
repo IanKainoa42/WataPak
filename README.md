@@ -12,6 +12,12 @@ An early Roblox water park builder. The first playable loop is about shaping a c
 
 The build UI also supports snack bars, palms, recoloring a slide, and erasing tiles or slides for a partial refund. Each player gets a separate plot. The catalogue shows the planned wave pool, lazy river, and water show, but these are not playable yet.
 
+## Controls
+
+- **Build view:** left-click sand to place the selected item. Right-drag or use the on-screen arrows to move across the plot. Scroll or use **+ / −** to zoom. **Center** resets the view.
+- **Panels:** **Tools** hides or shows the build list. **Future** opens the locked-attractions list. **Help** shows the control guide. The Slide Lab appears when a slide tool needs it.
+- **Explore view:** click **Explore** to walk with **WASD** and look with the mouse. Click **Build** to return to the overhead view.
+
 ## Source workflow
 
 Roblox Studio uses [Rojo](https://rojo.space/docs/v7/getting-started/new-game/) to build the place file from this repository:
@@ -19,6 +25,7 @@ Roblox Studio uses [Rojo](https://rojo.space/docs/v7/getting-started/new-game/) 
 ```sh
 rojo build default.project.json -o WataPak.rbxlx
 luau tests/grid.luau
+luau tests/build_camera.luau
 ```
 
 Edit the Luau files under `src/`, rebuild, and reopen the place file. The `.rbxlx` file is included for a simple first run. The project does not require the Rojo Studio plugin unless you want live syncing.

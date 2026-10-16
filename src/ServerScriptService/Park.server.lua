@@ -128,7 +128,7 @@ local function renderTile(plot, gx, gz, kind)
             end
             local crossbar = part(model, "WataPak gate", Vector3.new(4, 0.8, 0.8),
                 CFrame.new(center + Vector3.new(0, 6, 0)), Color3.fromRGB(24, 152, 169))
-            label(crossbar, "WATAPAK", 170, 38)
+            label(crossbar, "WATAPAK", 110, 25)
         end
         return tile
     end
@@ -435,9 +435,6 @@ local function createPlot(player, slot)
         CFrame.new(originX, -1, 0), Color3.fromRGB(244, 220, 158), Enum.Material.Sand)
     part(model, "Boardwalk", Vector3.new(20, 0.4, 10),
         CFrame.new(originX, 0.25, 45), Color3.fromRGB(171, 117, 81), Enum.Material.WoodPlanks)
-    local sign = part(model, "Park sign", Vector3.new(5, 3, 0.5),
-        CFrame.new(originX, 3, 40), Color3.fromRGB(28, 138, 159))
-    label(sign, player.DisplayName .. "'s park", 210, 44)
 
     local plot = {
         player = player,

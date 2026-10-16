@@ -11,6 +11,7 @@ while not camera do
 end
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Grid = require(ReplicatedStorage.Shared:WaitForChild("Grid"))
+local BuildCamera = require(ReplicatedStorage.Shared:WaitForChild("BuildCamera"))
 local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
 local actions = remotes:WaitForChild("Actions")
 local updates = remotes:WaitForChild("Updates")
@@ -32,6 +33,9 @@ local hasEntrance = false
 local mobileLayout = false
 local menuOpen = true
 local catalogOpen = false
+local helpOpen = true
+local draggingMap = false
+local viewX, viewZ, viewZoom = BuildCamera.reset()
 local placeButtons = {}
 local colorButtons = {}
 
@@ -180,6 +184,22 @@ local toast = makeLabel(gui, "Toast", "", UDim2.fromOffset(340, 32), UDim2.new(0
 toast.TextXAlignment = Enum.TextXAlignment.Center
 toast.Font = Enum.Font.GothamBold
 
+local cameraBar = makeFrame(gui, "Camera controls", UDim2.fromOffset(354, 78), UDim2.new(0.5, -177, 0, 102), navy)
+local zoomOutButton = makeButton(cameraBar, "Zoom out", "−", UDim2.fromOffset(40, 30), UDim2.fromOffset(10, 7), panelColor)
+local zoomInButton = makeButton(cameraBar, "Zoom in", "+", UDim2.fromOffset(40, 30), UDim2.fromOffset(56, 7), panelColor)
+local centerButton = makeButton(cameraBar, "Center view", "CENTER", UDim2.fromOffset(100, 30), UDim2.fromOffset(102, 7), panelColor)
+local helpButton = makeButton(cameraBar, "Controls help", "HIDE HELP", UDim2.fromOffset(136, 30), UDim2.fromOffset(208, 7), aqua)
+helpButton.TextColor3 = navy
+makeLabel(cameraBar, "Pan label", "PAN", UDim2.fromOffset(60, 29), UDim2.fromOffset(12, 46), 12, dim)
+local panLeftButton = makeButton(cameraBar, "Pan left", "◀", UDim2.fromOffset(40, 30), UDim2.fromOffset(80, 43), panelColor)
+local panUpButton = makeButton(cameraBar, "Pan up", "▲", UDim2.fromOffset(40, 30), UDim2.fromOffset(126, 43), panelColor)
+local panDownButton = makeButton(cameraBar, "Pan down", "▼", UDim2.fromOffset(40, 30), UDim2.fromOffset(172, 43), panelColor)
+local panRightButton = makeButton(cameraBar, "Pan right", "▶", UDim2.fromOffset(40, 30), UDim2.fromOffset(218, 43), panelColor)
+
+local helpPanel = makeFrame(gui, "How to move", UDim2.fromOffset(354, 126), UDim2.new(0.5, -177, 0, 188), navy)
+makeLabel(helpPanel, "Controls", "BUILD  Right-drag or use arrows to move the view. Scroll or use + / − to zoom. Left-click sand to place.\n\nEXPLORE  Click EXPLORE, then use WASD to walk and the mouse to look. Click BUILD to return.",
+    UDim2.new(1, -24, 1, -18), UDim2.fromOffset(12, 9), 12, pale)
+
 local ghost = Instance.new("Part")
 ghost.Name = "Placement preview"
 ghost.Size = Vector3.new(3.9, 0.3, 3.9)
@@ -221,7 +241,9 @@ local function refreshSelections()
 end
 
 local function refreshHint()
-    if not hasEntrance then
+    if not buildMode then
+        hintLabel.Text = "Explore: WASD to walk, mouse to look. Click BUILD to return to your blueprint."
+    elseif not hasEntrance then
         hintLabel.Text = currentTool == "Entrance"
             and "Click anywhere on the sand to choose where your entrance goes along the boardwalk."
             or "Click PLACE ENTRANCE to start, or select Entrance to choose its location."
@@ -280,28 +302,45 @@ local function refreshPanels()
         future.Visible = false
         toolsToggle.Visible = false
         catalogToggle.Visible = false
+        cameraBar.Visible = false
+        helpPanel.Visible = false
         return
     end
+    toolsToggle.Visible = true
+    catalogToggle.Visible = true
+    cameraBar.Visible = true
+    helpPanel.Visible = helpOpen
     if mobileLayout then
-        toolsToggle.Visible = true
-        catalogToggle.Visible = true
-        left.Visible = menuOpen
-        right.Visible = not menuOpen and not catalogOpen
+        left.Visible = menuOpen and not helpOpen
+        right.Visible = not helpOpen and not menuOpen and not catalogOpen
             and (currentTool == "Slide" or currentTool == "Recolor")
-        future.Visible = catalogOpen
+        future.Visible = catalogOpen and not helpOpen
     else
-        toolsToggle.Visible = false
-        catalogToggle.Visible = false
-        left.Visible = true
-        right.Visible = true
-        future.Visible = true
+        left.Visible = menuOpen
+        right.Visible = not catalogOpen and (currentTool == "Slide" or currentTool == "Recolor")
+        future.Visible = catalogOpen
     end
+end
+
+local function setHelpOpen(value)
+    helpOpen = value
+    helpButton.Text = value and "HIDE HELP" or "HELP"
+    refreshPanels()
 end
 
 local function applyLayout()
     local compact = camera.ViewportSize.X < 800
     mobileLayout = compact
     if compact then
+        toolsToggle.Position = UDim2.fromOffset(10, 92)
+        catalogToggle.Position = UDim2.new(1, -108, 0, 92)
+        cameraBar.Size = UDim2.new(1, -20, 0, 78)
+        cameraBar.Position = UDim2.fromOffset(10, 136)
+        centerButton.Size = UDim2.fromOffset(90, 30)
+        helpButton.Position = UDim2.fromOffset(198, 7)
+        helpButton.Size = UDim2.fromOffset(102, 30)
+        helpPanel.Size = UDim2.new(1, -20, 0, 126)
+        helpPanel.Position = UDim2.fromOffset(10, 222)
         title.TextSize = 20
         subtitle.Visible = false
         cashLabel.Position = UDim2.fromOffset(142, 17)
@@ -313,7 +352,7 @@ local function applyLayout()
         viewButton.Size = UDim2.fromOffset(90, 42)
         viewButton.TextSize = 12
         left.Size = UDim2.new(1, -20, 0, 210)
-        left.Position = UDim2.fromOffset(10, 132)
+        left.Position = UDim2.fromOffset(10, 222)
         right.Size = UDim2.new(1, -20, 0, 112)
         right.Position = UDim2.new(0, 10, 1, -204)
         draftLabel.Size = UDim2.new(1, -155, 0, 41)
@@ -344,6 +383,15 @@ local function applyLayout()
         openButton.TextSize = 12
         toast.Position = UDim2.new(0.5, -170, 0, 89)
     else
+        toolsToggle.Position = UDim2.fromOffset(12, 102)
+        catalogToggle.Position = UDim2.new(1, -110, 0, 102)
+        cameraBar.Size = UDim2.fromOffset(354, 78)
+        cameraBar.Position = UDim2.new(0.5, -177, 0, 102)
+        centerButton.Size = UDim2.fromOffset(100, 30)
+        helpButton.Position = UDim2.fromOffset(208, 7)
+        helpButton.Size = UDim2.fromOffset(136, 30)
+        helpPanel.Size = UDim2.fromOffset(354, 126)
+        helpPanel.Position = UDim2.new(0.5, -177, 0, 188)
         title.TextSize = 25
         subtitle.Visible = true
         cashLabel.Position = UDim2.new(1, -333, 0, 14)
@@ -354,10 +402,10 @@ local function applyLayout()
         viewButton.Position = UDim2.new(1, -134, 0, 16)
         viewButton.Size = UDim2.fromOffset(112, 45)
         viewButton.TextSize = 15
-        left.Size = UDim2.fromOffset(222, 410)
-        left.Position = UDim2.fromOffset(12, 102)
+        left.Size = UDim2.fromOffset(222, 360)
+        left.Position = UDim2.fromOffset(12, 148)
         right.Size = UDim2.fromOffset(214, 282)
-        right.Position = UDim2.new(1, -226, 0, 102)
+        right.Position = UDim2.new(1, -226, 0, 148)
         draftLabel.Size = UDim2.new(1, -26, 0, 60)
         draftLabel.Position = UDim2.fromOffset(14, 40)
         draftLabel.TextSize = 13
@@ -373,7 +421,7 @@ local function applyLayout()
         undoButton.Position = UDim2.fromOffset(14, 226)
         undoButton.TextSize = 15
         future.Size = UDim2.fromOffset(214, 176)
-        future.Position = UDim2.new(1, -226, 0, 394)
+        future.Position = UDim2.new(1, -226, 0, 148)
         bottom.Size = UDim2.new(1, -24, 0, 76)
         bottom.Position = UDim2.new(0, 12, 1, -88)
         statusLabel.Size = UDim2.new(1, -230, 0, 28)
@@ -391,11 +439,13 @@ end
 
 local function setBuildMode(value)
     buildMode = value
+    draggingMap = false
     refreshPanels()
     ghost.Transparency = value and 0.46 or 1
     draftFolder.Parent = value and workspace or nil
     viewButton.Text = value and "EXPLORE" or "BUILD"
     if not value then
+        hintLabel.Text = "Explore: WASD to walk, mouse to look. Click BUILD to return to your blueprint."
         camera.CameraType = Enum.CameraType.Custom
         if player.Character then
             local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
@@ -403,11 +453,18 @@ local function setBuildMode(value)
                 camera.CameraSubject = humanoid
             end
         end
+    else
+        refreshHint()
     end
 end
 
 toolsToggle.MouseButton1Click:Connect(function()
-    menuOpen = not menuOpen
+    if mobileLayout and helpOpen then
+        menuOpen = true
+        setHelpOpen(false)
+    else
+        menuOpen = not menuOpen
+    end
     catalogOpen = false
     refreshPanels()
 end)
@@ -415,8 +472,34 @@ end)
 catalogToggle.MouseButton1Click:Connect(function()
     catalogOpen = not catalogOpen
     menuOpen = false
+    if mobileLayout then
+        setHelpOpen(false)
+    end
     refreshPanels()
 end)
+
+helpButton.MouseButton1Click:Connect(function()
+    setHelpOpen(not helpOpen)
+end)
+
+zoomOutButton.MouseButton1Click:Connect(function()
+    viewZoom = BuildCamera.zoom(viewZoom, -1)
+end)
+zoomInButton.MouseButton1Click:Connect(function()
+    viewZoom = BuildCamera.zoom(viewZoom, 1)
+end)
+centerButton.MouseButton1Click:Connect(function()
+    viewX, viewZ, viewZoom = BuildCamera.reset()
+end)
+
+local function panView(deltaX, deltaY)
+    viewX, viewZ = BuildCamera.panPixels(viewX, viewZ, deltaX, deltaY, viewZoom,
+        camera.ViewportSize.Y, camera.FieldOfView, Config.MaxCell * Config.CellSize)
+end
+panLeftButton.MouseButton1Click:Connect(function() panView(110, 0) end)
+panUpButton.MouseButton1Click:Connect(function() panView(0, 110) end)
+panDownButton.MouseButton1Click:Connect(function() panView(0, -110) end)
+panRightButton.MouseButton1Click:Connect(function() panView(-110, 0) end)
 
 for tool, button in placeButtons do
     button.MouseButton1Click:Connect(function()
@@ -425,8 +508,8 @@ for tool, button in placeButtons do
         if mobileLayout then
             menuOpen = false
             catalogOpen = false
-            refreshPanels()
         end
+        refreshPanels()
         refreshSelections()
     end)
 end
@@ -553,10 +636,34 @@ local function placeAt(screenPosition)
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
-    if processed or input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+    if not buildMode or processed then
+        return
+    end
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        draggingMap = true
+        return
+    end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
         return
     end
     placeAt(Vector2.new(input.Position.X, input.Position.Y))
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        draggingMap = false
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input, processed)
+    if not buildMode then
+        return
+    end
+    if input.UserInputType == Enum.UserInputType.MouseMovement and draggingMap then
+        panView(input.Delta.X, input.Delta.Y)
+    elseif input.UserInputType == Enum.UserInputType.MouseWheel and not processed then
+        viewZoom = BuildCamera.zoom(viewZoom, input.Position.Z)
+    end
 end)
 
 UserInputService.TouchTapInWorld:Connect(function(position, processed)
@@ -614,7 +721,9 @@ RunService.RenderStepped:Connect(function()
         return
     end
     camera.CameraType = Enum.CameraType.Scriptable
-    camera.CFrame = CFrame.lookAt(Vector3.new(originX, 104, 78), Vector3.new(originX, 0, 0))
+    local focus = Vector3.new(originX + viewX, 0, viewZ)
+    camera.CFrame = CFrame.lookAt(focus + Vector3.new(0, BuildCamera.BaseHeight * viewZoom,
+        BuildCamera.BaseDepth * viewZoom), focus)
     if currentTool == "Recolor" then
         ghost.Transparency = 1
         return
