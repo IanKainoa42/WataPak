@@ -12,6 +12,7 @@ end
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 local Grid = require(ReplicatedStorage.Shared:WaitForChild("Grid"))
 local BuildCamera = require(ReplicatedStorage.Shared:WaitForChild("BuildCamera"))
+local SlideTrack = require(ReplicatedStorage.Shared:WaitForChild("SlideTrack"))
 local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
 local actions = remotes:WaitForChild("Actions")
 local updates = remotes:WaitForChild("Updates")
@@ -28,13 +29,17 @@ local buildMode = true
 local currentTool = "Entrance"
 local selectedColor = 1
 local slideDraft = {}
+local slideDetails = {}
+local selectedSlideId = nil
+local draggingSlidePoint = nil
 local originX = nil
 local parkOpen = false
 local hasEntrance = false
 local mobileLayout = false
 local menuOpen = true
 local catalogOpen = false
-local helpOpen = true
+local helpOpen = false
+local firstLayout = true
 local draggingMap = false
 local strokeCells = nil
 local strokeKeys = nil
@@ -131,7 +136,7 @@ buildList.Position = UDim2.fromOffset(10, 48)
 buildList.BackgroundTransparency = 1
 buildList.BorderSizePixel = 0
 buildList.ScrollBarThickness = 4
-buildList.CanvasSize = UDim2.fromOffset(0, 440)
+buildList.CanvasSize = UDim2.fromOffset(0, 490)
 buildList.Parent = left
 
 local tools = {
@@ -139,6 +144,7 @@ local tools = {
     { "Path", "Path  ·  $5" },
     { "Queue", "Queue  ·  $8" },
     { "Slide", "Custom slide  ·  $180+" },
+    { "EditSlide", "Edit existing slide" },
     { "Snack", "Snack bar  ·  $80" },
     { "Palm", "Palm tree  ·  $20" },
     { "Recolor", "Recolor slide" },
@@ -206,7 +212,7 @@ local panDownButton = makeButton(cameraBar, "Pan down", "▼", UDim2.fromOffset(
 local panRightButton = makeButton(cameraBar, "Pan right", "▶", UDim2.fromOffset(40, 30), UDim2.fromOffset(218, 43), panelColor)
 
 local helpPanel = makeFrame(gui, "How to move", UDim2.fromOffset(354, 126), UDim2.new(0.5, -177, 0, 188), navy)
-makeLabel(helpPanel, "Controls", "BUILD  Right-drag or use arrows to move the view. Scroll or use + / − to zoom. Click to place; drag to paint paths and queues.\n\nEXPLORE  WASD to walk, mouse to look. TEST RIDE follows your newest slide automatically.",
+makeLabel(helpPanel, "Controls", "BUILD  Right-drag or use arrows to move the view. Scroll or use + / − to zoom. Click to place; drag to paint paths and queues.\n\nEXPLORE  WASD to walk, mouse to look. TEST RIDE follows your last built or edited slide.",
     UDim2.new(1, -24, 1, -18), UDim2.fromOffset(12, 9), 12, pale)
 
 local ghost = Instance.new("Part")
@@ -254,9 +260,30 @@ local function refreshSelections()
         button.Text = index == selectedColor and "✓" or ""
         button.TextColor3 = navy
     end
-    draftLabel.Text = #slideDraft == 0
-        and "Select Custom slide, then tap 3–7 points on your plot."
-        or tostring(#slideDraft) .. " point(s) placed. Add bends, then build the slide."
+    finishButton.Text = selectedSlideId and "SAVE SLIDE" or "BUILD SLIDE"
+    if #slideDraft == 0 then
+        draftLabel.Text = "Place 3–7 points, or select Edit existing slide."
+    else
+        local _, length = SlideTrack.sample(slideDraft, Config.CellSize,
+            Config.SlideCurveSteps, Config)
+        local heading = selectedSlideId and "Editing slide #" .. selectedSlideId or "New slide"
+        local price = Config.SlidePrice(#slideDraft)
+        local costText = "$" .. price
+        if selectedSlideId then
+            for _, slide in slideDetails do
+                if slide.id == selectedSlideId then
+                    local difference = price - Config.SlidePrice(#slide.points)
+                    costText = difference > 0 and "+$" .. difference
+                        or difference < 0 and "$" .. -difference .. " back"
+                        or "no extra cost"
+                    break
+                end
+            end
+        end
+        draftLabel.Text = heading .. " · " .. #slideDraft .. " points\n"
+            .. math.floor(length + 0.5) .. " studs · " .. costText
+            .. (mobileLayout and "" or "\nDrag numbered points to reshape.")
+    end
 end
 
 local function refreshHint()
@@ -267,7 +294,10 @@ local function refreshHint()
             and "Click anywhere on the sand to choose where your entrance goes along the boardwalk."
             or "Click PLACE ENTRANCE to start, or select Entrance to choose its location."
     elseif currentTool == "Slide" then
-        hintLabel.Text = "Tap 3–7 points to shape the slide. The first point is its tower."
+        hintLabel.Text = selectedSlideId and "Drag a glowing point to reshape this slide, then SAVE SLIDE."
+            or "Place 3–7 points, then drag any point to fine-tune the curve."
+    elseif currentTool == "EditSlide" then
+        hintLabel.Text = "Click a built slide to edit its route and color."
     elseif currentTool == "Recolor" then
         hintLabel.Text = "Pick a color, then tap any part of an existing slide."
     elseif currentTool == "Erase" then
@@ -283,12 +313,37 @@ end
 
 local function refreshDraftVisuals()
     draftFolder:ClearAllChildren()
+    if not originX then
+        refreshSelections()
+        return
+    end
+    local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config)
+    for index = 2, #samples do
+        local before, after = samples[index - 1], samples[index]
+        local a = Vector3.new(originX + before.x * Config.CellSize, before.height,
+            before.z * Config.CellSize)
+        local b = Vector3.new(originX + after.x * Config.CellSize, after.height,
+            after.z * Config.CellSize)
+        local connector = Instance.new("Part")
+        connector.Name = "Curved slide preview"
+        connector.Size = Vector3.new(1.1, 0.35, (b - a).Magnitude + 0.08)
+        connector.CFrame = CFrame.lookAt((a + b) / 2, b)
+        connector.Anchored = true
+        connector.CanCollide = false
+        connector.CanTouch = false
+        connector.CanQuery = false
+        connector.Transparency = 0.2
+        connector.Color = Config.Palette[selectedColor].color
+        connector.Material = Enum.Material.Neon
+        connector.Parent = draftFolder
+    end
     for index, node in slideDraft do
         local marker = Instance.new("Part")
         marker.Name = "Slide point " .. index
         marker.Shape = Enum.PartType.Ball
-        marker.Size = Vector3.new(2, 2, 2)
-        marker.Position = Vector3.new(originX + node.x * Config.CellSize, 2, node.z * Config.CellSize)
+        marker.Size = Vector3.new(2.8, 2.8, 2.8)
+        marker.Position = Vector3.new(originX + node.x * Config.CellSize, 1.6,
+            node.z * Config.CellSize)
         marker.Anchored = true
         marker.CanCollide = false
         marker.CanTouch = false
@@ -296,22 +351,19 @@ local function refreshDraftVisuals()
         marker.Color = Config.Palette[selectedColor].color
         marker.Material = Enum.Material.Neon
         marker.Parent = draftFolder
-        if index > 1 then
-            local previous = slideDraft[index - 1]
-            local a = Vector3.new(originX + previous.x * Config.CellSize, 2, previous.z * Config.CellSize)
-            local b = marker.Position
-            local connector = Instance.new("Part")
-            connector.Name = "Slide guide"
-            connector.Size = Vector3.new(0.8, 0.3, (b - a).Magnitude)
-            connector.CFrame = CFrame.lookAt((a + b) / 2, b)
-            connector.Anchored = true
-            connector.CanCollide = false
-            connector.CanTouch = false
-            connector.CanQuery = false
-            connector.Color = Config.Palette[selectedColor].color
-            connector.Material = Enum.Material.Neon
-            connector.Parent = draftFolder
-        end
+        local tag = Instance.new("BillboardGui")
+        tag.Name = "Point number"
+        tag.Size = UDim2.fromOffset(26, 26)
+        tag.AlwaysOnTop = true
+        tag.Parent = marker
+        local number = Instance.new("TextLabel")
+        number.Size = UDim2.fromScale(1, 1)
+        number.BackgroundTransparency = 1
+        number.Font = Enum.Font.GothamBold
+        number.TextSize = 20
+        number.TextColor3 = navy
+        number.Text = tostring(index)
+        number.Parent = tag
     end
     refreshSelections()
 end
@@ -352,6 +404,10 @@ end
 local function applyLayout()
     local compact = camera.ViewportSize.X < 800
     mobileLayout = compact
+    if firstLayout then
+        menuOpen = not compact
+        firstLayout = false
+    end
     if compact then
         toolsToggle.Position = UDim2.fromOffset(10, 92)
         catalogToggle.Position = UDim2.new(1, -108, 0, 92)
@@ -375,7 +431,7 @@ local function applyLayout()
         left.Size = UDim2.new(1, -20, 0, 210)
         left.Position = UDim2.fromOffset(10, 222)
         right.Size = UDim2.new(1, -20, 0, 112)
-        right.Position = UDim2.new(0, 10, 1, -204)
+        right.Position = UDim2.new(0, 10, 1, -252)
         draftLabel.Size = UDim2.new(1, -155, 0, 41)
         draftLabel.Position = UDim2.fromOffset(13, 27)
         draftLabel.TextSize = 11
@@ -391,7 +447,7 @@ local function applyLayout()
         undoButton.Position = UDim2.new(1, -134, 0, 17)
         undoButton.TextSize = 11
         future.Size = UDim2.new(1, -20, 0, 176)
-        future.Position = UDim2.new(0, 10, 1, -268)
+        future.Position = UDim2.new(0, 10, 1, -318)
         bottom.Size = UDim2.new(1, -20, 0, 116)
         bottom.Position = UDim2.new(0, 10, 1, -124)
         statusLabel.Size = UDim2.new(1, -32, 0, 34)
@@ -462,6 +518,7 @@ local function applyLayout()
         toast.Position = UDim2.new(0.5, -170, 0, 98)
     end
     refreshPanels()
+    refreshSelections()
 end
 
 local function setBuildMode(value)
@@ -470,6 +527,7 @@ local function setBuildMode(value)
     end
     buildMode = value
     draggingMap = false
+    draggingSlidePoint = nil
     clearStroke()
     refreshPanels()
     ghost.Transparency = value and 0.46 or 1
@@ -534,6 +592,11 @@ panRightButton.MouseButton1Click:Connect(function() panView(-110, 0) end)
 
 for tool, button in placeButtons do
     button.MouseButton1Click:Connect(function()
+        if tool == "Slide" or tool == "EditSlide" then
+            selectedSlideId = nil
+            table.clear(slideDraft)
+            refreshDraftVisuals()
+        end
         currentTool = tool
         refreshHint()
         if mobileLayout then
@@ -557,7 +620,12 @@ finishButton.MouseButton1Click:Connect(function()
         note("Add at least three slide points.")
         return
     end
-    actions:FireServer({ type = "AddSlide", points = slideDraft, color = selectedColor })
+    if selectedSlideId then
+        actions:FireServer({ type = "UpdateSlide", slideId = selectedSlideId,
+            points = slideDraft, color = selectedColor })
+    else
+        actions:FireServer({ type = "AddSlide", points = slideDraft, color = selectedColor })
+    end
 end)
 
 undoButton.MouseButton1Click:Connect(function()
@@ -670,11 +738,77 @@ local function slideIdAt(screenPosition)
     return nil
 end
 
+local function draftPointAt(screenPosition)
+    if not originX or currentTool ~= "Slide" then
+        return nil
+    end
+    local nearest, nearestDistance = nil, 24
+    for index, node in slideDraft do
+        local projected, visible = camera:WorldToViewportPoint(Vector3.new(
+            originX + node.x * Config.CellSize, 1.6, node.z * Config.CellSize))
+        if visible then
+            local distance = (Vector2.new(projected.X, projected.Y) - screenPosition).Magnitude
+            if distance < nearestDistance then
+                nearest, nearestDistance = index, distance
+            end
+        end
+    end
+    return nearest
+end
+
+local function moveDraftPoint(screenPosition)
+    if not draggingSlidePoint then
+        return
+    end
+    local x, z = cellAt(screenPosition)
+    if x and SlideTrack.canMove(slideDraft, draggingSlidePoint, x, z, Config) then
+        local node = slideDraft[draggingSlidePoint]
+        if node.x ~= x or node.z ~= z then
+            node.x, node.z = x, z
+            refreshDraftVisuals()
+        end
+    end
+end
+
+local function selectSlide(id)
+    for _, slide in slideDetails do
+        if slide.id == id then
+            selectedSlideId = id
+            selectedColor = slide.color
+            slideDraft = {}
+            for _, node in slide.points do
+                table.insert(slideDraft, { x = node.x, z = node.z })
+            end
+            currentTool = "Slide"
+            if mobileLayout then
+                menuOpen = false
+                catalogOpen = false
+                setHelpOpen(false)
+            end
+            refreshPanels()
+            refreshHint()
+            refreshDraftVisuals()
+            note("Slide selected. Drag its numbered points, then save.")
+            return
+        end
+    end
+    note("That slide is no longer available.")
+end
+
 local function placeAt(screenPosition)
     if not buildMode or not originX then
         return
     end
     local x, z = cellAt(screenPosition)
+    if currentTool == "EditSlide" then
+        local id = slideIdAt(screenPosition)
+        if id then
+            selectSlide(id)
+        else
+            note("Click a built slide to edit it.")
+        end
+        return
+    end
     if currentTool == "Recolor" or currentTool == "Erase" then
         local id = slideIdAt(screenPosition)
         if id then
@@ -737,6 +871,8 @@ UserInputService.InputBegan:Connect(function(input, processed)
         strokeCells = {}
         strokeKeys = {}
         addStrokeAt(position)
+    elseif currentTool == "Slide" and draftPointAt(position) then
+        draggingSlidePoint = draftPointAt(position)
     else
         placeAt(position)
     end
@@ -748,6 +884,9 @@ UserInputService.InputEnded:Connect(function(input)
     elseif input.UserInputType == Enum.UserInputType.MouseButton1 and strokeCells then
         addStrokeAt(UserInputService:GetMouseLocation())
         finishStroke()
+    elseif input.UserInputType == Enum.UserInputType.MouseButton1 and draggingSlidePoint then
+        moveDraftPoint(UserInputService:GetMouseLocation())
+        draggingSlidePoint = nil
     end
 end)
 
@@ -757,6 +896,8 @@ UserInputService.InputChanged:Connect(function(input, processed)
     end
     if input.UserInputType == Enum.UserInputType.MouseMovement and draggingMap then
         panView(input.Delta.X, input.Delta.Y)
+    elseif input.UserInputType == Enum.UserInputType.MouseMovement and draggingSlidePoint then
+        moveDraftPoint(UserInputService:GetMouseLocation())
     elseif input.UserInputType == Enum.UserInputType.MouseMovement and strokeCells then
         addStrokeAt(UserInputService:GetMouseLocation())
     elseif input.UserInputType == Enum.UserInputType.MouseWheel and not processed then
@@ -778,6 +919,8 @@ updates.OnClientEvent:Connect(function(state)
     riderLabel.Text = tostring(state.riders or 0) .. " riders"
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true
+    slideDetails = state.slideDetails or {}
+    refreshSelections()
     testRideButton.Visible = (state.slides or 0) > 0
     if hasEntrance and currentTool == "Entrance" then
         currentTool = "Path"
@@ -792,6 +935,7 @@ updates.OnClientEvent:Connect(function(state)
     end
     if state.clearDraft then
         table.clear(slideDraft)
+        selectedSlideId = nil
         refreshDraftVisuals()
     end
 end)
@@ -859,7 +1003,7 @@ RunService.RenderStepped:Connect(function(deltaTime)
     local focus = Vector3.new(originX + viewX, 0, viewZ)
     camera.CFrame = CFrame.lookAt(focus + Vector3.new(0, BuildCamera.BaseHeight * viewZoom,
         BuildCamera.BaseDepth * viewZoom), focus)
-    if currentTool == "Recolor" then
+    if currentTool == "Recolor" or currentTool == "EditSlide" then
         ghost.Transparency = 1
         return
     end

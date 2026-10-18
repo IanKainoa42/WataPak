@@ -6,6 +6,7 @@ local TweenService = game:GetService("TweenService")
 local shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(shared:WaitForChild("Config"))
 local Grid = require(shared:WaitForChild("Grid"))
+local SlideTrack = require(shared:WaitForChild("SlideTrack"))
 
 local remotes = Instance.new("Folder")
 remotes.Name = "WataPakRemotes"
@@ -100,11 +101,18 @@ end
 
 local function slidePositions(plot, slide)
     local positions = {}
-    for index, node in slide.points do
-        local height = 24 - (index - 1) * 22 / (#slide.points - 1)
-        table.insert(positions, point(plot, node.x, node.z, height))
+    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config)
+    for _, sample in samples do
+        table.insert(positions, point(plot, sample.x, sample.z, sample.height))
     end
     return positions
+end
+
+local function trackDirection(positions, index)
+    local before = positions[math.max(1, index - 1)]
+    local after = positions[math.min(#positions, index + 1)]
+    local delta = after - before
+    return delta.Magnitude > 0.001 and delta.Unit or Vector3.new(0, 0, -1)
 end
 
 local function renderTile(plot, gx, gz, kind)
@@ -168,10 +176,11 @@ local function ridePlayer(plot, slide, player)
     end
     local positions = slidePositions(plot, slide)
     activeRides[player] = true
+    slide.riders = (slide.riders or 0) + 1
     task.spawn(function()
         root.Anchored = true
         humanoid.PlatformStand = true
-        local firstDirection = (positions[2] - positions[1]).Unit
+        local firstDirection = trackDirection(positions, 1)
         root.CFrame = CFrame.lookAt(positions[1] + Vector3.new(0, 3, 0),
             positions[1] + Vector3.new(0, 3, 0) + firstDirection)
         rideCamera:FireClient(player, "Start", firstDirection)
@@ -179,10 +188,10 @@ local function ridePlayer(plot, slide, player)
             if not root.Parent or not slide.model.Parent or humanoid.Health <= 0 then
                 break
             end
-            local direction = (positions[index] - positions[index - 1]).Unit
+            local direction = trackDirection(positions, index)
             rideCamera:FireClient(player, "Segment", direction)
             local destination = positions[index] + Vector3.new(0, 3, 0)
-            local duration = math.max(0.38, (positions[index] - positions[index - 1]).Magnitude / 28)
+            local duration = math.max(0.09, (positions[index] - positions[index - 1]).Magnitude / 28)
             local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
                 CFrame = CFrame.lookAt(destination, destination + direction),
             })
@@ -199,6 +208,7 @@ local function ridePlayer(plot, slide, player)
             rideCamera:FireClient(player, "Stop")
         end
         activeRides[player] = nil
+        slide.riders = math.max(0, (slide.riders or 1) - 1)
     end)
     return true
 end
@@ -250,7 +260,7 @@ local function renderSlide(plot, slide)
         end
     end
 
-    for index = 2, #positions - 1 do
+    for index = 1 + Config.SlideCurveSteps, #positions - 1, Config.SlideCurveSteps do
         local position = positions[index]
         local support = part(model, "Slide support", Vector3.new(1.5, position.Y, 1.5),
             CFrame.new(position.X, position.Y / 2, position.Z), Color3.fromRGB(236, 240, 228))
@@ -329,11 +339,20 @@ local function sendState(plot, message, clearDraft)
     if not plot.player.Parent then
         return
     end
+    local slideDetails = {}
+    for _, slide in plot.slides do
+        table.insert(slideDetails, {
+            id = slide.id,
+            points = slide.points,
+            color = slide.color,
+        })
+    end
     updates:FireClient(plot.player, {
         cash = plot.cash,
         riders = plot.riders,
         open = plot.open,
         slides = #plot.slides,
+        slideDetails = slideDetails,
         hasEntrance = plot.entrance ~= nil,
         status = statusFor(plot),
         message = message,
@@ -567,15 +586,17 @@ local function spawnGuest(plot)
                 end
                 task.wait(1.3 + plot.queueCount * 0.35)
                 plot.queueCount = math.max(0, plot.queueCount - 1)
+                slide.guestRiders = (slide.guestRiders or 0) + 1
                 local positions = slidePositions(plot, slide)
                 moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), 0.5)
                 for index = 2, #positions do
                     if not plot.active or not guest.Parent or not slide.model.Parent then
                         break
                     end
-                    local duration = math.max(0.28, (positions[index] - positions[index - 1]).Magnitude / 32)
+                    local duration = math.max(0.08, (positions[index] - positions[index - 1]).Magnitude / 32)
                     moveGuest(guest, positions[index] + Vector3.new(0, 2, 0), duration)
                 end
+                slide.guestRiders = math.max(0, (slide.guestRiders or 1) - 1)
                 if plot.active and guest.Parent and slide.model.Parent then
                     plot.cash += 15
                     plot.riders += 1
@@ -721,6 +742,7 @@ local function addSlide(plot, payload)
     plot.nextSlideId += 1
     table.insert(plot.slides, slide)
     renderSlide(plot, slide)
+    plot.lastEditedSlideId = slide.id
     plot.dirty = true
     return "Custom slide built! Connect a queue to its tower.", true
 end
@@ -732,6 +754,44 @@ local function findSlide(plot, id)
         end
     end
     return nil, nil
+end
+
+local function updateSlide(plot, payload)
+    local slide = isGridNumber(payload.slideId) and findSlide(plot, payload.slideId) or nil
+    if not slide then
+        return "That slide no longer exists.", false
+    end
+    if (slide.riders or 0) + (slide.guestRiders or 0) > 0 then
+        return "Wait until riders finish before editing this slide.", false
+    end
+    if not validateSlidePoints(payload.points) then
+        return "Use 3–7 points, spaced 8–32 studs apart.", false
+    end
+    local first = payload.points[1]
+    if plot.cells[Grid.key(first.x, first.z)] then
+        return "The slide tower needs an empty tile.", false
+    end
+    for _, other in plot.slides do
+        if other ~= slide and other.points[1].x == first.x and other.points[1].z == first.z then
+            return "Another slide tower already occupies that tile.", false
+        end
+    end
+    local difference = Config.SlidePrice(#payload.points) - Config.SlidePrice(#slide.points)
+    if plot.cash < difference then
+        return "Not enough park cash for the extra slide point.", false
+    end
+    if not isGridNumber(payload.color) or not Config.Palette[payload.color] then
+        return "Choose a slide color first.", false
+    end
+    plot.cash -= difference
+    slide.model:Destroy()
+    slide.points = copySlidePoints(payload.points)
+    slide.color = payload.color
+    renderSlide(plot, slide)
+    plot.lastEditedSlideId = slide.id
+    plot.open = plot.open and reachableSlide(plot) ~= nil
+    plot.dirty = true
+    return "Slide updated. Test ride your new route!", true
 end
 
 actions.OnServerEvent:Connect(function(player, payload)
@@ -764,19 +824,25 @@ actions.OnServerEvent:Connect(function(player, payload)
     elseif payload.type == "PlaceStroke" then
         message = placeStroke(plot, payload)
     elseif payload.type == "TestRide" then
-        local slide = plot.slides[#plot.slides]
+        local slide = plot.lastEditedSlideId and findSlide(plot, plot.lastEditedSlideId)
+            or plot.slides[#plot.slides]
         message = not slide and "Build a slide first."
-            or ridePlayer(plot, slide, player) and "Test riding your newest slide!"
+            or ridePlayer(plot, slide, player) and "Test riding slide #" .. slide.id .. "!"
             or "Wait until your current ride ends."
     elseif payload.type == "Erase" then
         if isGridNumber(payload.slideId) then
             local slide, index = findSlide(plot, payload.slideId)
             if slide then
-                plot.cash += math.floor(Config.SlidePrice(#slide.points) / 2)
-                slide.model:Destroy()
-                table.remove(plot.slides, index)
-                plot.dirty = true
-                message = "Slide removed."
+                if (slide.riders or 0) + (slide.guestRiders or 0) > 0 then
+                    message = "Wait until riders finish before removing this slide."
+                else
+                    plot.cash += math.floor(Config.SlidePrice(#slide.points) / 2)
+                    slide.model:Destroy()
+                    table.remove(plot.slides, index)
+                    plot.open = plot.open and reachableSlide(plot) ~= nil
+                    plot.dirty = true
+                    message = "Slide removed."
+                end
             else
                 message = "Slide not found."
             end
@@ -785,6 +851,8 @@ actions.OnServerEvent:Connect(function(player, payload)
         end
     elseif payload.type == "AddSlide" then
         message, clearDraft = addSlide(plot, payload)
+    elseif payload.type == "UpdateSlide" then
+        message, clearDraft = updateSlide(plot, payload)
     elseif payload.type == "Recolor" then
         local slide = isGridNumber(payload.slideId) and findSlide(plot, payload.slideId) or nil
         if slide and isGridNumber(payload.color) and Config.Palette[payload.color] then

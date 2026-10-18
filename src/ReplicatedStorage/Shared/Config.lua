@@ -9,6 +9,7 @@ Config.StartCash = 650
 Config.MaxSlides = 4
 Config.MinSlidePoints = 3
 Config.MaxSlidePoints = 7
+Config.SlideCurveSteps = 4
 
 Config.Prices = {
     Entrance = 0,
