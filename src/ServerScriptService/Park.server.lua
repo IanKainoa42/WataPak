@@ -223,8 +223,8 @@ local function renderSlide(plot, slide)
     local positions = slidePositions(plot, slide)
     local color = paletteColor(slide.color)
     local first = positions[1]
-    local tower = part(model, "Tower", Vector3.new(3.5, 23, 3.5),
-        CFrame.new(first.X, 12, first.Z), Color3.fromRGB(246, 246, 233))
+    local tower = part(model, "Tower", Vector3.new(3.5, first.Y - 0.4, 3.5),
+        CFrame.new(first.X, first.Y / 2, first.Z), Color3.fromRGB(246, 246, 233))
     tower:SetAttribute("SlideId", slide.id)
     local platform = part(model, "Start platform", Vector3.new(8, 0.8, 8),
         CFrame.new(first), Color3.fromRGB(28, 138, 159))
@@ -281,7 +281,8 @@ local function validateSlidePoints(points)
     local seen = {}
     for index = 1, #points do
         local node = points[index]
-        if type(node) ~= "table" or not validCell(node.x, node.z) then
+        if type(node) ~= "table" or not validCell(node.x, node.z)
+            or not SlideTrack.validHeight(node.height, index == #points) then
             return false
         end
         local key = Grid.key(node.x, node.z)
@@ -303,7 +304,7 @@ end
 local function copySlidePoints(points)
     local clean = {}
     for index = 1, #points do
-        clean[index] = { x = points[index].x, z = points[index].z }
+        clean[index] = { x = points[index].x, z = points[index].z, height = points[index].height }
     end
     return clean
 end

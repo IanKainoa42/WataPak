@@ -31,3 +31,34 @@ assert(not SlideTrack.canMove(controls, 2, 9, 9, bounds), "a point cannot break 
 assert(not SlideTrack.canMove(controls, 2, 10, 2, bounds), "a point cannot leave the plot")
 
 print("curved slide sampling and editing: OK")
+
+-- Adjusting Y changes precisely one control and preserves the other heights.
+local original = SlideTrack.sample(controls, 4, 4, bounds)
+assert(SlideTrack.adjustHeight(controls, 2, 1, 4, 4, bounds))
+local raised, raisedLength = SlideTrack.sample(controls, 4, 4, bounds)
+assert(math.abs(raised[5].height - original[5].height - 4) < 0.00001)
+assert(raised[1].height == original[1].height and raised[9].height == original[9].height)
+assert(SlideTrack.adjustHeight(controls, 2, -1, 4, 4, bounds))
+local lowered = SlideTrack.sample(controls, 4, 4, bounds)
+assert(math.abs(lowered[5].height - original[5].height) < 0.00001)
+assert(not SlideTrack.adjustHeight(controls, 4, 1, 4, 4, bounds), "finish pool must stay grounded")
+for _ = 1, 30 do SlideTrack.adjustHeight(controls, 1, 1, 4, 4, bounds) end
+assert(controls[1].height == 48, "height must stop at the ceiling")
+assert(not SlideTrack.adjustHeight(controls, 1, 1, 4, 4, bounds))
+for _ = 1, 30 do SlideTrack.adjustHeight(controls, 2, -1, 4, 4, bounds) end
+assert(controls[2].height == 2, "height must stop above ground")
+local single = { { x = 0, z = 0 } }
+assert(SlideTrack.adjustHeight(single, 1, 1, 4, 4, bounds) and single[1].height == 28)
+assert(SlideTrack.validHeight(nil, true), "legacy saves must remain valid")
+assert(SlideTrack.validHeight(2, true) and SlideTrack.validHeight(48, false))
+for _, invalid in { 0/0, math.huge, -math.huge, 49, 1, "24", false } do
+    assert(not SlideTrack.validHeight(invalid, false), "reject invalid height payloads")
+end
+assert(not SlideTrack.validHeight(6, true))
+local measured = 0
+for index = 2, #raised do
+    local a, b = raised[index - 1], raised[index]
+    measured += math.sqrt(((b.x-a.x)^2 + (b.z-a.z)^2)*16 + (b.height-a.height)^2)
+end
+assert(math.abs(measured - raisedLength) < 0.00001, "length must follow the 3D route")
+print("slide height editing, limits, and legacy compatibility: OK")

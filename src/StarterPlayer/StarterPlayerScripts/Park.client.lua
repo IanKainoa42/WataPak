@@ -32,6 +32,7 @@ local slideDraft = {}
 local slideDetails = {}
 local selectedSlideId = nil
 local draggingSlidePoint = nil
+local selectedDraftPoint = nil
 local originX = nil
 local parkOpen = false
 local hasEntrance = false
@@ -177,6 +178,22 @@ finishButton.TextColor3 = navy
 local undoButton = makeButton(right, "Undo point", "UNDO LAST POINT", UDim2.new(1, -28, 0, 40),
     UDim2.fromOffset(14, 226), panelColor)
 
+local pointLabel = makeLabel(right, "Selected point", "Place a slide point first.",
+    UDim2.new(1, -28, 0, 44), UDim2.fromOffset(14, 274), 12, pale)
+local previousPointButton = makeButton(right, "Previous point", "◀ POINT", UDim2.new(0.5, -18, 0, 30),
+    UDim2.fromOffset(14, 322), panelColor)
+local nextPointButton = makeButton(right, "Next point", "POINT ▶", UDim2.new(0.5, -18, 0, 30),
+    UDim2.new(0.5, 4, 0, 322), panelColor)
+local raiseButton = makeButton(right, "Raise point", "RAISE +1 BLOCK", UDim2.new(1, -28, 0, 34),
+    UDim2.fromOffset(14, 358), aqua)
+local lowerButton = makeButton(right, "Lower point", "LOWER −1 BLOCK", UDim2.new(1, -28, 0, 34),
+    UDim2.fromOffset(14, 398), panelColor)
+raiseButton.TextColor3 = navy
+previousPointButton.TextSize = 11
+nextPointButton.TextSize = 11
+raiseButton.TextSize = 12
+lowerButton.TextSize = 12
+
 local future = makeFrame(gui, "Future attractions", UDim2.fromOffset(214, 176), UDim2.new(1, -226, 0, 394), navy)
 makeLabel(future, "Heading", "THE NEXT BIG THINGS", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
 makeLabel(future, "Content", "🔒  Wave pool\n🔒  Lazy river\n🔒  Water show\n\nComing after the slide builder.",
@@ -203,7 +220,7 @@ local cameraBar = makeFrame(gui, "Camera controls", UDim2.fromOffset(354, 78), U
 local zoomOutButton = makeButton(cameraBar, "Zoom out", "−", UDim2.fromOffset(40, 30), UDim2.fromOffset(10, 7), panelColor)
 local zoomInButton = makeButton(cameraBar, "Zoom in", "+", UDim2.fromOffset(40, 30), UDim2.fromOffset(56, 7), panelColor)
 local centerButton = makeButton(cameraBar, "Center view", "CENTER", UDim2.fromOffset(100, 30), UDim2.fromOffset(102, 7), panelColor)
-local helpButton = makeButton(cameraBar, "Controls help", "HIDE HELP", UDim2.fromOffset(136, 30), UDim2.fromOffset(208, 7), aqua)
+local helpButton = makeButton(cameraBar, "Controls help", "HELP", UDim2.fromOffset(136, 30), UDim2.fromOffset(208, 7), aqua)
 helpButton.TextColor3 = navy
 makeLabel(cameraBar, "Pan label", "PAN", UDim2.fromOffset(60, 29), UDim2.fromOffset(12, 46), 12, dim)
 local panLeftButton = makeButton(cameraBar, "Pan left", "◀", UDim2.fromOffset(40, 30), UDim2.fromOffset(80, 43), panelColor)
@@ -212,7 +229,7 @@ local panDownButton = makeButton(cameraBar, "Pan down", "▼", UDim2.fromOffset(
 local panRightButton = makeButton(cameraBar, "Pan right", "▶", UDim2.fromOffset(40, 30), UDim2.fromOffset(218, 43), panelColor)
 
 local helpPanel = makeFrame(gui, "How to move", UDim2.fromOffset(354, 126), UDim2.new(0.5, -177, 0, 188), navy)
-makeLabel(helpPanel, "Controls", "BUILD  Right-drag or use arrows to move the view. Scroll or use + / − to zoom. Click to place; drag to paint paths and queues.\n\nEXPLORE  WASD to walk, mouse to look. TEST RIDE follows your last built or edited slide.",
+makeLabel(helpPanel, "Controls", "VIEW  Right-drag / arrows move the camera. Scroll / + / − zoom. CENTER resets.\n\nBUILD  Click sand to place. Drag to paint paths. X = left/right, Z = forward/back on the ground.\n\nSLIDES  Drag numbered ground points for X/Z. Select a point, then RAISE / LOWER for Y (height). One block = 4 studs. The last point stays at the pool.\n\nEXPLORE  WASD walks. TEST RIDE follows your slide.",
     UDim2.new(1, -24, 1, -18), UDim2.fromOffset(12, 9), 12, pale)
 
 local ghost = Instance.new("Part")
@@ -260,6 +277,26 @@ local function refreshSelections()
         button.Text = index == selectedColor and "✓" or ""
         button.TextColor3 = navy
     end
+    local node = selectedDraftPoint and slideDraft[selectedDraftPoint]
+    local isFinish = node and #slideDraft > 1 and selectedDraftPoint == #slideDraft
+    if node then
+        local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config)
+        local height = samples[(selectedDraftPoint - 1) * Config.SlideCurveSteps + 1].height
+        pointLabel.Text = "Point " .. selectedDraftPoint .. " / " .. #slideDraft
+            .. " · X " .. node.x .. " · Z " .. node.z .. "\n"
+            .. (isFinish and "Finish pool · fixed at ground" or string.format("Y %.1f studs · 1 block = 4 studs", height))
+        raiseButton.Active = not isFinish and height < 48
+        lowerButton.Active = not isFinish and height > 2
+    else
+        pointLabel.Text = "Place a slide point first.\nX / Z = ground · Y = height"
+        raiseButton.Active = false
+        lowerButton.Active = false
+    end
+    for _, button in { raiseButton, lowerButton } do
+        button.AutoButtonColor = button.Active
+        button.BackgroundTransparency = button.Active and 0 or 0.65
+        button.TextTransparency = button.Active and 0 or 0.5
+    end
     finishButton.Text = selectedSlideId and "SAVE SLIDE" or "BUILD SLIDE"
     if #slideDraft == 0 then
         draftLabel.Text = "Place 3–7 points, or select Edit existing slide."
@@ -282,7 +319,7 @@ local function refreshSelections()
         end
         draftLabel.Text = heading .. " · " .. #slideDraft .. " points\n"
             .. math.floor(length + 0.5) .. " studs · " .. costText
-            .. (mobileLayout and "" or "\nDrag numbered points to reshape.")
+            .. (mobileLayout and "" or "\nDrag points across ground. Raise / Lower changes height.")
     end
 end
 
@@ -294,8 +331,8 @@ local function refreshHint()
             and "Click anywhere on the sand to choose where your entrance goes along the boardwalk."
             or "Click PLACE ENTRANCE to start, or select Entrance to choose its location."
     elseif currentTool == "Slide" then
-        hintLabel.Text = selectedSlideId and "Drag a glowing point to reshape this slide, then SAVE SLIDE."
-            or "Place 3–7 points, then drag any point to fine-tune the curve."
+        hintLabel.Text = selectedSlideId and "Select a point. Drag for X/Z; RAISE / LOWER for height. Then SAVE SLIDE."
+            or "Place 3–7 points. Select a point, then RAISE / LOWER to change its height."
     elseif currentTool == "EditSlide" then
         hintLabel.Text = "Click a built slide to edit its route and color."
     elseif currentTool == "Recolor" then
@@ -348,9 +385,24 @@ local function refreshDraftVisuals()
         marker.CanCollide = false
         marker.CanTouch = false
         marker.CanQuery = false
-        marker.Color = Config.Palette[selectedColor].color
+        marker.Color = index == selectedDraftPoint and gold or Config.Palette[selectedColor].color
         marker.Material = Enum.Material.Neon
         marker.Parent = draftFolder
+        if index == selectedDraftPoint then
+            local height = samples[(index - 1) * Config.SlideCurveSteps + 1].height
+            local elevated = marker:Clone()
+            elevated.Name = "Selected point height"
+            elevated.Position = Vector3.new(marker.Position.X, height, marker.Position.Z)
+            elevated.Size = Vector3.new(1.6, 1.6, 1.6)
+            elevated.Parent = draftFolder
+            local guide = marker:Clone()
+            guide.Name = "Height guide"
+            guide.Shape = Enum.PartType.Block
+            guide.Size = Vector3.new(0.18, math.max(0.1, height - 1.6), 0.18)
+            guide.Position = Vector3.new(marker.Position.X, (height + 1.6) / 2, marker.Position.Z)
+            guide.Transparency = 0.35
+            guide.Parent = draftFolder
+        end
         local tag = Instance.new("BillboardGui")
         tag.Name = "Point number"
         tag.Size = UDim2.fromOffset(26, 26)
@@ -367,6 +419,26 @@ local function refreshDraftVisuals()
     end
     refreshSelections()
 end
+
+local function selectDraftPoint(index)
+    selectedDraftPoint = #slideDraft > 0 and ((index - 1) % #slideDraft + 1) or nil
+    refreshDraftVisuals()
+end
+
+previousPointButton.MouseButton1Click:Connect(function()
+    selectDraftPoint((selectedDraftPoint or 2) - 1)
+end)
+nextPointButton.MouseButton1Click:Connect(function()
+    selectDraftPoint((selectedDraftPoint or 0) + 1)
+end)
+local function adjustSelectedHeight(direction)
+    if selectedDraftPoint and SlideTrack.adjustHeight(slideDraft, selectedDraftPoint,
+        direction, Config.CellSize, Config.SlideCurveSteps, Config) then
+        refreshDraftVisuals()
+    end
+end
+raiseButton.MouseButton1Click:Connect(function() adjustSelectedHeight(1) end)
+lowerButton.MouseButton1Click:Connect(function() adjustSelectedHeight(-1) end)
 
 local function refreshPanels()
     if not buildMode then
@@ -416,7 +488,7 @@ local function applyLayout()
         centerButton.Size = UDim2.fromOffset(90, 30)
         helpButton.Position = UDim2.fromOffset(198, 7)
         helpButton.Size = UDim2.fromOffset(102, 30)
-        helpPanel.Size = UDim2.new(1, -20, 0, 126)
+        helpPanel.Size = UDim2.new(1, -20, 0, 230)
         helpPanel.Position = UDim2.fromOffset(10, 222)
         title.TextSize = 20
         subtitle.Visible = false
@@ -428,10 +500,10 @@ local function applyLayout()
         viewButton.Position = UDim2.new(1, -102, 0, 16)
         viewButton.Size = UDim2.fromOffset(90, 42)
         viewButton.TextSize = 12
-        left.Size = UDim2.new(1, -20, 0, 210)
+        left.Size = UDim2.new(1, -20, 0, 302)
         left.Position = UDim2.fromOffset(10, 222)
-        right.Size = UDim2.new(1, -20, 0, 112)
-        right.Position = UDim2.new(0, 10, 1, -252)
+        right.Size = UDim2.new(1, -20, 0, 214)
+        right.Position = UDim2.new(0, 10, 1, -348)
         draftLabel.Size = UDim2.new(1, -155, 0, 41)
         draftLabel.Position = UDim2.fromOffset(13, 27)
         draftLabel.TextSize = 11
@@ -446,6 +518,17 @@ local function applyLayout()
         undoButton.Size = UDim2.fromOffset(122, 34)
         undoButton.Position = UDim2.new(1, -134, 0, 17)
         undoButton.TextSize = 11
+        pointLabel.Position = UDim2.fromOffset(13, 109)
+        pointLabel.Size = UDim2.new(1, -26, 0, 40)
+        pointLabel.TextSize = 11
+        previousPointButton.Position = UDim2.fromOffset(13, 153)
+        previousPointButton.Size = UDim2.new(0.5, -18, 0, 24)
+        nextPointButton.Position = UDim2.new(0.5, 4, 0, 153)
+        nextPointButton.Size = UDim2.new(0.5, -18, 0, 24)
+        raiseButton.Position = UDim2.fromOffset(13, 181)
+        raiseButton.Size = UDim2.new(0.5, -18, 0, 28)
+        lowerButton.Position = UDim2.new(0.5, 4, 0, 181)
+        lowerButton.Size = UDim2.new(0.5, -18, 0, 28)
         future.Size = UDim2.new(1, -20, 0, 176)
         future.Position = UDim2.new(0, 10, 1, -318)
         bottom.Size = UDim2.new(1, -20, 0, 116)
@@ -470,7 +553,7 @@ local function applyLayout()
         centerButton.Size = UDim2.fromOffset(100, 30)
         helpButton.Position = UDim2.fromOffset(208, 7)
         helpButton.Size = UDim2.fromOffset(136, 30)
-        helpPanel.Size = UDim2.fromOffset(354, 126)
+        helpPanel.Size = UDim2.fromOffset(354, 240)
         helpPanel.Position = UDim2.new(0.5, -177, 0, 188)
         title.TextSize = 25
         subtitle.Visible = true
@@ -484,7 +567,7 @@ local function applyLayout()
         viewButton.TextSize = 15
         left.Size = UDim2.fromOffset(222, 360)
         left.Position = UDim2.fromOffset(12, 148)
-        right.Size = UDim2.fromOffset(214, 282)
+        right.Size = UDim2.fromOffset(214, 442)
         right.Position = UDim2.new(1, -226, 0, 148)
         draftLabel.Size = UDim2.new(1, -26, 0, 60)
         draftLabel.Position = UDim2.fromOffset(14, 40)
@@ -500,6 +583,17 @@ local function applyLayout()
         undoButton.Size = UDim2.new(1, -28, 0, 40)
         undoButton.Position = UDim2.fromOffset(14, 226)
         undoButton.TextSize = 15
+        pointLabel.Position = UDim2.fromOffset(14, 274)
+        pointLabel.Size = UDim2.new(1, -28, 0, 44)
+        pointLabel.TextSize = 12
+        previousPointButton.Position = UDim2.fromOffset(14, 322)
+        previousPointButton.Size = UDim2.new(0.5, -18, 0, 30)
+        nextPointButton.Position = UDim2.new(0.5, 4, 0, 322)
+        nextPointButton.Size = UDim2.new(0.5, -18, 0, 30)
+        raiseButton.Position = UDim2.fromOffset(14, 358)
+        raiseButton.Size = UDim2.new(1, -28, 0, 34)
+        lowerButton.Position = UDim2.fromOffset(14, 398)
+        lowerButton.Size = UDim2.new(1, -28, 0, 34)
         future.Size = UDim2.fromOffset(214, 176)
         future.Position = UDim2.new(1, -226, 0, 148)
         bottom.Size = UDim2.new(1, -24, 0, 76)
@@ -594,6 +688,7 @@ for tool, button in placeButtons do
     button.MouseButton1Click:Connect(function()
         if tool == "Slide" or tool == "EditSlide" then
             selectedSlideId = nil
+            selectedDraftPoint = nil
             table.clear(slideDraft)
             refreshDraftVisuals()
         end
@@ -630,6 +725,10 @@ end)
 
 undoButton.MouseButton1Click:Connect(function()
     table.remove(slideDraft)
+    if #slideDraft > 1 then
+        slideDraft[#slideDraft].height = nil
+    end
+    selectedDraftPoint = #slideDraft > 0 and math.min(selectedDraftPoint or 1, #slideDraft) or nil
     refreshDraftVisuals()
 end)
 
@@ -777,8 +876,9 @@ local function selectSlide(id)
             selectedColor = slide.color
             slideDraft = {}
             for _, node in slide.points do
-                table.insert(slideDraft, { x = node.x, z = node.z })
+                table.insert(slideDraft, { x = node.x, z = node.z, height = node.height })
             end
+            selectedDraftPoint = 1
             currentTool = "Slide"
             if mobileLayout then
                 menuOpen = false
@@ -845,6 +945,7 @@ local function placeAt(screenPosition)
             end
         end
         table.insert(slideDraft, { x = x, z = z })
+        selectedDraftPoint = selectedDraftPoint or 1
         refreshDraftVisuals()
     elseif currentTool == "Erase" then
         actions:FireServer({ type = "Erase", x = x, z = z })
@@ -873,6 +974,7 @@ UserInputService.InputBegan:Connect(function(input, processed)
         addStrokeAt(position)
     elseif currentTool == "Slide" and draftPointAt(position) then
         draggingSlidePoint = draftPointAt(position)
+        selectDraftPoint(draggingSlidePoint)
     else
         placeAt(position)
     end
@@ -906,8 +1008,13 @@ UserInputService.InputChanged:Connect(function(input, processed)
 end)
 
 UserInputService.TouchTapInWorld:Connect(function(position, processed)
-    if not processed then
-        placeAt(position)
+    if not processed and buildMode then
+        local index = draftPointAt(position)
+        if index then
+            selectDraftPoint(index)
+        else
+            placeAt(position)
+        end
     end
 end)
 
@@ -936,6 +1043,7 @@ updates.OnClientEvent:Connect(function(state)
     if state.clearDraft then
         table.clear(slideDraft)
         selectedSlideId = nil
+        selectedDraftPoint = nil
         refreshDraftVisuals()
     end
 end)
