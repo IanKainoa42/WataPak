@@ -3,6 +3,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local DataStoreService = game:GetService("DataStoreService")
 local TweenService = game:GetService("TweenService")
 
+local showcase = workspace:GetAttribute("ShowcaseMode") == true
 local shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(shared:WaitForChild("Config"))
 local Grid = require(shared:WaitForChild("Grid"))
@@ -309,8 +310,9 @@ local function copySlidePoints(points)
     return clean
 end
 
-local function reachableSlide(plot)
-    for _, slide in plot.slides do
+local function reachableSlide(plot, startIndex)
+    for offset = 0, #plot.slides - 1 do
+        local slide = plot.slides[((startIndex or 1) - 1 + offset) % #plot.slides + 1]
         local route = Grid.routeToSlide(plot.cells, plot.entrance, slide.points[1], Config)
         if route then
             return slide, route
@@ -458,7 +460,7 @@ local function allocateSlot()
 end
 
 local function createPlot(player, slot)
-    local originX = (slot - 1) * Config.PlotSpacing
+    local originX = (slot - 1) * (showcase and 240 or Config.PlotSpacing)
     local model = Instance.new("Model")
     model.Name = "Park_" .. player.UserId
     model:SetAttribute("OwnerUserId", player.UserId)
@@ -512,7 +514,11 @@ local function createPlot(player, slot)
         task.spawn(positionCharacter, player.Character)
     end
 
-    if store then
+    if showcase then
+        restore(plot, require(shared.ShowcaseBlueprint).create())
+        require(script.Parent.ShowcaseScenery).build(plot)
+        player:SetAttribute("SaveAvailable", false)
+    elseif store then
         local success, data = pcall(function()
             return store:GetAsync("player_" .. player.UserId)
         end)
@@ -566,7 +572,7 @@ local function spawnGuest(plot)
             Color3.fromHSV(math.random(), 0.55, 0.97))
         guest.Shape = Enum.PartType.Ball
         guest.CanCollide = false
-        local slide, route = reachableSlide(plot)
+        local slide, route = reachableSlide(plot, showcase and #plot.slides > 0 and math.random(1, #plot.slides) or 1)
         if not slide or not route then
             bubble(guest, "How do I reach a slide?")
             task.wait(2.3)
@@ -620,7 +626,7 @@ end
 
 local function guestLoop(plot)
     while plot.active do
-        task.wait(2.4)
+        task.wait(showcase and 1.1 or 2.4)
         if plot.open then
             spawnGuest(plot)
         end

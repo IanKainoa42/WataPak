@@ -210,6 +210,62 @@ return Grid
       </Item>
       <Item class="ModuleScript" referent="5">
         <Properties>
+          <string name="Name">ShowcaseBlueprint</string>
+          <string name="Source"><![CDATA[-- A repeatable demo park. This data never replaces a player's saved park.
+local Blueprint = {}
+
+function Blueprint.create()
+    local cells, used = {}, {}
+    local function tile(x, z, kind)
+        local key = x .. ":" .. z
+        if used[key] then return end
+        used[key] = true
+        table.insert(cells, { x = x, z = z, kind = kind })
+    end
+    tile(0, 9, "Entrance")
+    for z = -1, 8 do tile(0, z, "Path") end
+    for x = -7, 7 do
+        if x ~= 0 then tile(x, 5, "Path") end
+    end
+    for _, x in { -6, 6 } do
+        for z = 2, 4 do tile(x, z, "Queue") end
+    end
+    tile(0, -2, "Queue")
+    tile(1, 7, "Snack")
+    for _, x in { -3, 3 } do
+        tile(x, 6, "Snack")
+        tile(x, 8, "Palm")
+    end
+    for _, x in { -9, 9 } do
+        for _, z in { -8, -2, 5, 8 } do tile(x, z, "Palm") end
+    end
+    return {
+        version = 1, cash = 5000, riders = 0, open = true, cells = cells,
+        slides = {
+            { color = 1, points = {
+                { x = -6, z = 1, height = 36 }, { x = -8, z = -3, height = 29 },
+                { x = -5, z = -7, height = 18 }, { x = -2, z = -5, height = 10 },
+                { x = -4, z = -1, height = 2 },
+            } },
+            { color = 2, points = {
+                { x = 6, z = 1, height = 32 }, { x = 8, z = -4, height = 23 },
+                { x = 5, z = -8, height = 15 }, { x = 2, z = -5, height = 8 },
+                { x = 4, z = -1, height = 2 },
+            } },
+            { color = 4, points = {
+                { x = 0, z = -3, height = 44 }, { x = -2, z = -7, height = 32 },
+                { x = 1, z = -9, height = 20 }, { x = 4, z = -7, height = 10 },
+                { x = 0, z = -5, height = 2 },
+            } },
+        },
+    }
+end
+return Blueprint
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="6">
+        <Properties>
           <string name="Name">SlideTrack</string>
           <string name="Source"><![CDATA[local SlideTrack = {}
 
@@ -334,11 +390,11 @@ return SlideTrack
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="6">
+  <Item class="ServerScriptService" referent="7">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="7">
+    <Item class="Script" referent="8">
       <Properties>
         <string name="Name">Park</string>
         <token name="RunContext">0</token>
@@ -347,6 +403,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local DataStoreService = game:GetService("DataStoreService")
 local TweenService = game:GetService("TweenService")
 
+local showcase = workspace:GetAttribute("ShowcaseMode") == true
 local shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(shared:WaitForChild("Config"))
 local Grid = require(shared:WaitForChild("Grid"))
@@ -653,8 +710,9 @@ local function copySlidePoints(points)
     return clean
 end
 
-local function reachableSlide(plot)
-    for _, slide in plot.slides do
+local function reachableSlide(plot, startIndex)
+    for offset = 0, #plot.slides - 1 do
+        local slide = plot.slides[((startIndex or 1) - 1 + offset) % #plot.slides + 1]
         local route = Grid.routeToSlide(plot.cells, plot.entrance, slide.points[1], Config)
         if route then
             return slide, route
@@ -802,7 +860,7 @@ local function allocateSlot()
 end
 
 local function createPlot(player, slot)
-    local originX = (slot - 1) * Config.PlotSpacing
+    local originX = (slot - 1) * (showcase and 240 or Config.PlotSpacing)
     local model = Instance.new("Model")
     model.Name = "Park_" .. player.UserId
     model:SetAttribute("OwnerUserId", player.UserId)
@@ -856,7 +914,11 @@ local function createPlot(player, slot)
         task.spawn(positionCharacter, player.Character)
     end
 
-    if store then
+    if showcase then
+        restore(plot, require(shared.ShowcaseBlueprint).create())
+        require(script.Parent.ShowcaseScenery).build(plot)
+        player:SetAttribute("SaveAvailable", false)
+    elseif store then
         local success, data = pcall(function()
             return store:GetAsync("player_" .. player.UserId)
         end)
@@ -910,7 +972,7 @@ local function spawnGuest(plot)
             Color3.fromHSV(math.random(), 0.55, 0.97))
         guest.Shape = Enum.PartType.Ball
         guest.CanCollide = false
-        local slide, route = reachableSlide(plot)
+        local slide, route = reachableSlide(plot, showcase and #plot.slides > 0 and math.random(1, #plot.slides) or 1)
         if not slide or not route then
             bubble(guest, "How do I reach a slide?")
             task.wait(2.3)
@@ -964,7 +1026,7 @@ end
 
 local function guestLoop(plot)
     while plot.active do
-        task.wait(2.4)
+        task.wait(showcase and 1.1 or 2.4)
         if plot.open then
             spawnGuest(plot)
         end
@@ -1281,16 +1343,185 @@ end)
 ]]></string>
       </Properties>
     </Item>
+    <Item class="ModuleScript" referent="9">
+      <Properties>
+        <string name="Name">ShowcaseScenery</string>
+        <string name="Source"><![CDATA[local RunService = game:GetService("RunService")
+local Scenery = {}
+
+function Scenery.build(plot)
+    local root = Instance.new("Folder")
+    root.Name = "Lagoon Cove scenery"
+    root.Parent = plot.model
+    local ivory = Color3.fromRGB(248, 236, 207)
+    local teal = Color3.fromRGB(26, 146, 156)
+    local blue = Color3.fromRGB(38, 188, 218)
+    local green = Color3.fromRGB(61, 153, 83)
+    local function block(name, x, y, z, sx, sy, sz, color, material)
+        local p = Instance.new("Part")
+        p.Name = name
+        p.Anchored = true
+        p.Size = Vector3.new(sx, sy, sz)
+        p.Position = Vector3.new(plot.originX + x, y, z)
+        p.Color = color
+        p.Material = material or Enum.Material.SmoothPlastic
+        p.TopSurface = Enum.SurfaceType.Smooth
+        p.BottomSurface = Enum.SurfaceType.Smooth
+        p.Parent = root
+        return p
+    end
+    local function sign(text, x, y, z, width)
+        local p = block(text, x, y, z, width, 4, 0.6, teal)
+        for _, face in { Enum.NormalId.Front, Enum.NormalId.Back } do
+            local gui = Instance.new("SurfaceGui")
+            gui.Face = face
+            gui.CanvasSize = Vector2.new(800, 150)
+            gui.Parent = p
+            local label = Instance.new("TextLabel")
+            label.Size = UDim2.fromScale(1, 1)
+            label.BackgroundTransparency = 1
+            label.Text = text
+            label.Font = Enum.Font.GothamBlack
+            label.TextScaled = true
+            label.TextColor3 = ivory
+            label.Parent = gui
+        end
+    end
+    local function palm(x, z, height)
+        local trunk = block("Palm trunk", x, height / 2, z, 1, height, 1, Color3.fromRGB(143, 106, 70), Enum.Material.Wood)
+        trunk.CFrame *= CFrame.Angles(0, 0, math.rad(6))
+        for i = 1, 7 do
+            local leaf = block("Palm frond", x, height, z, 2.1, 0.45, 9, green)
+            leaf.CFrame = CFrame.new(plot.originX + x, height, z)
+                * CFrame.Angles(0, i * math.pi * 2 / 7, math.rad(12)) * CFrame.new(0, 0, -3.2)
+            leaf.CanCollide = false
+        end
+    end
+    local function parasol(x, z, color)
+        block("Parasol pole", x, 3, z, 0.3, 6, 0.3, ivory)
+        local canopy = block("Striped parasol", x, 6, z, 0.5, 8, 8, color)
+        canopy.Shape = Enum.PartType.Cylinder
+        canopy.CFrame *= CFrame.Angles(0, 0, math.pi / 2)
+        for side = -1, 1, 2 do
+            block("Sun lounger", x + side * 2.7, 0.8, z + 1, 2, 0.5, 5, ivory)
+            local back = block("Lounger back", x + side * 2.7, 1.5, z - 1.7, 2, 0.4, 2.5, color)
+            back.CFrame *= CFrame.Angles(math.rad(-30), 0, 0)
+        end
+    end
+    block("Island sand", 0, -1.4, 0, 208, 2, 148, Color3.fromRGB(242, 219, 168), Enum.Material.Sand)
+    block("Surrounding lagoon", 0, -2.2, 0, 1600, 1, 1600, Color3.fromRGB(35, 132, 162))
+    block("Promenade", 0, 0.05, 48, 184, 0.25, 12, ivory)
+    block("Pool connection", 47, 0.05, 20, 20, 0.25, 8, ivory)
+    block("River connection", -47, 0.05, 20, 20, 0.25, 8, ivory)
+    -- Pool terraces and water are decorative in this showcase.
+    block("Pool terrace", 65, 0, -4, 43, 0.3, 62, ivory)
+    block("Lagoon pool", 65, 0.22, -4, 33, 0.35, 46, blue)
+    for _, x in { 47, 83 } do
+        block("Pool coping", x, 0.55, -4, 1, 0.6, 49, Color3.new(1, 1, 1))
+    end
+    local waves = {}
+    for i = 1, 7 do
+        local wave = block("Animated pool ripple", 65, 0.47, -24 + i * 5.5, 30, 0.08, 0.65, Color3.fromRGB(164, 239, 246))
+        wave.CanCollide = false
+        table.insert(waves, wave)
+    end
+    sign("LAGOON POOL", 65, 7, -31, 32)
+    for _, z in { -20, -4, 12 } do
+        parasol(91, z, Color3.fromRGB(255, 141, 110))
+    end
+    -- Closed oval river, with moving rafts around the planted island.
+    block("River terrace", -66, 0, -5, 52, 0.3, 76, ivory)
+    local riverX, riverZ = 19, 30
+    for i = 1, 72 do
+        local a, b = (i - 1) * math.pi * 2 / 72, i * math.pi * 2 / 72
+        local p1 = Vector3.new(plot.originX - 66 + math.cos(a) * riverX, 0.3, -5 + math.sin(a) * riverZ)
+        local p2 = Vector3.new(plot.originX - 66 + math.cos(b) * riverX, 0.3, -5 + math.sin(b) * riverZ)
+        local segment = block("River water", 0, 0, 0, 7, 0.35, (p2 - p1).Magnitude + 0.4, blue)
+        segment.CFrame = CFrame.lookAt((p1 + p2) / 2, p2)
+    end
+    local island = block("River island", -66, 0.15, -5, 26, 0.5, 45, green, Enum.Material.Grass)
+    island.Shape = Enum.PartType.Block
+    for _, z in { -18, 0, 12 } do palm(-66, z, 11) end
+    sign("DRIFT RIVER", -66, 7, -43, 32)
+    local rafts = {}
+    for i = 1, 8 do
+        local raft = Instance.new("Model")
+        raft.Name = "River raft"
+        raft.Parent = root
+        for n = 1, 12 do
+            local a = n * math.pi / 6
+            local segment = block("Float ring", math.cos(a) * 1.3, 0.9, math.sin(a) * 1.3,
+                0.9, 0.7, 0.9, i % 2 == 0 and Color3.fromRGB(255, 199, 68) or Color3.fromRGB(255, 124, 139))
+            segment.CanCollide = false
+            segment.Parent = raft
+        end
+        local head = block("Relaxing guest", 0, 1.5, 0, 1, 1, 1, Color3.fromRGB(213, 160, 113))
+        head.Shape = Enum.PartType.Ball
+        head.CanCollide = false
+        head.Parent = raft
+        raft.WorldPivot = CFrame.new(plot.originX, 0, 0)
+        table.insert(rafts, raft)
+    end
+    for _, x in { -96, -40, 40, 99 } do
+        for _, z in { -56, 37, 61 } do palm(x, z, 10 + (z % 5)) end
+    end
+    for _, x in { -25, -12, 12, 25 } do
+        parasol(x, 59, x < 0 and teal or Color3.fromRGB(255, 137, 102))
+    end
+    for _, x in { -12, 12 } do
+        block("Arrival arch post", x, 6, 42, 1.3, 12, 1.3, teal)
+    end
+    sign("WATAPAK  •  LAGOON COVE", 0, 12, 42, 28)
+    -- Fountain plaza behind the slide towers.
+    block("Fountain basin", 0, 0.15, -52, 58, 0.4, 14, ivory)
+    block("Fountain water", 0, 0.4, -52, 55, 0.3, 11, blue)
+    local jets = {}
+    for i = 1, 9 do
+        local jet = block("Fountain jet", -25 + i * 5, 4, -52, 0.45, 8, 0.45, Color3.fromRGB(165, 244, 255), Enum.Material.Neon)
+        jet.CanCollide = false
+        table.insert(jets, jet)
+    end
+    local lighting = game:GetService("Lighting")
+    lighting.ClockTime = 14.5
+    lighting.Brightness = 2.5
+    lighting.Ambient = Color3.fromRGB(128, 147, 159)
+    lighting.OutdoorAmbient = Color3.fromRGB(166, 181, 192)
+    lighting.GlobalShadows = true
+    local elapsed = 0
+    local connection
+    connection = RunService.Heartbeat:Connect(function(dt)
+        if not root.Parent then connection:Disconnect(); return end
+        elapsed += dt
+        for i, raft in rafts do
+            local angle = elapsed * 0.12 + i * math.pi / 4
+            raft:PivotTo(CFrame.new(plot.originX - 66 + math.cos(angle) * riverX, 0, -5 + math.sin(angle) * riverZ)
+                * CFrame.Angles(0, -angle, 0))
+        end
+        for i, wave in waves do
+            wave.Position = Vector3.new(plot.originX + 65, 0.48, -26 + (i * 6 + elapsed * 2) % 44)
+            wave.Transparency = 0.55 + 0.2 * math.sin(elapsed + i)
+        end
+        for i, jet in jets do
+            local height = 4 + 7 * (0.5 + 0.5 * math.sin(elapsed * 1.5 + i * 0.7))
+            jet.Size = Vector3.new(0.45, height, 0.45)
+            jet.Position = Vector3.new(plot.originX - 25 + i * 5, height / 2 + 0.5, -52)
+        end
+    end)
+end
+return Scenery
+]]></string>
+      </Properties>
+    </Item>
   </Item>
-  <Item class="StarterPlayer" referent="8">
+  <Item class="StarterPlayer" referent="10">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="9">
+    <Item class="StarterPlayerScripts" referent="11">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="10">
+      <Item class="LocalScript" referent="12">
         <Properties>
           <string name="Name">Park</string>
           <string name="Source"><![CDATA[local Players = game:GetService("Players")
@@ -1320,6 +1551,9 @@ local pale = Color3.fromRGB(222, 250, 249)
 local gold = Color3.fromRGB(255, 207, 101)
 local dim = Color3.fromRGB(151, 186, 194)
 
+local showcaseMode = workspace:GetAttribute("ShowcaseMode") == true
+local showcaseTour = showcaseMode
+local tourAngle = 0
 local buildMode = true
 local currentTool = "Entrance"
 local selectedColor = 1
@@ -1526,6 +1760,20 @@ local panRightButton = makeButton(cameraBar, "Pan right", "▶", UDim2.fromOffse
 local helpPanel = makeFrame(gui, "How to move", UDim2.fromOffset(354, 126), UDim2.new(0.5, -177, 0, 188), navy)
 makeLabel(helpPanel, "Controls", "VIEW  Right-drag / arrows move the camera. Scroll / + / − zoom. CENTER resets.\n\nBUILD  Click sand to place. Drag to paint paths. X = left/right, Z = forward/back on the ground.\n\nSLIDES  Drag numbered ground points for X/Z. Select a point, then RAISE / LOWER for Y (height). One block = 4 studs. The last point stays at the pool.\n\nEXPLORE  WASD walks. TEST RIDE follows your slide.",
     UDim2.new(1, -24, 1, -18), UDim2.fromOffset(12, 9), 12, pale)
+
+local tourTitle = makeFrame(gui, "Showcase title", UDim2.new(1, -40, 0, 74), UDim2.fromOffset(20, 62), navy)
+makeLabel(tourTitle, "Name", "LAGOON COVE", UDim2.new(1, -28, 0, 32), UDim2.fromOffset(14, 8), 24, aqua).Font = Enum.Font.GothamBlack
+local tourStats = makeLabel(tourTitle, "Live stats", "WATAPAK · 3 slides · gates open", UDim2.new(1, -28, 0, 22), UDim2.fromOffset(14, 43), 13, pale)
+local tourControls = makeFrame(gui, "Showcase controls", UDim2.new(1, -40, 0, 86), UDim2.new(0, 20, 1, -106), navy)
+makeLabel(tourControls, "Caption", "Ride the slides. Explore the park. Make it your own.", UDim2.new(1, -24, 0, 25), UDim2.fromOffset(12, 5), 12, dim)
+local tourRideButton = makeButton(tourControls, "Ride showcase", "RIDE A SLIDE", UDim2.new(0.333, -16, 0, 40), UDim2.fromOffset(12, 35), aqua)
+tourRideButton.TextColor3 = navy
+local tourExploreButton = makeButton(tourControls, "Explore showcase", "WALK AROUND", UDim2.new(0.333, -16, 0, 40), UDim2.new(0.333, 6, 0, 35), panelColor)
+local tourEditButton = makeButton(tourControls, "Edit showcase", "EDIT PARK", UDim2.new(0.333, -16, 0, 40), UDim2.new(0.666, 0, 0, 35), panelColor)
+local returnTourButton = makeButton(gui, "Return to tour", "PARK TOUR", UDim2.fromOffset(130, 35), UDim2.new(0.5, -65, 1, -132), navy)
+returnTourButton.Visible = false
+tourTitle.Visible = showcaseTour
+tourControls.Visible = showcaseTour
 
 local ghost = Instance.new("Part")
 ghost.Name = "Placement preview"
@@ -1736,7 +1984,13 @@ raiseButton.MouseButton1Click:Connect(function() adjustSelectedHeight(1) end)
 lowerButton.MouseButton1Click:Connect(function() adjustSelectedHeight(-1) end)
 
 local function refreshPanels()
-    if not buildMode then
+    game:GetService("ProximityPromptService").Enabled = not showcaseTour and not buildMode and not rideActive
+    tourTitle.Visible = showcaseTour
+    tourControls.Visible = showcaseTour
+    returnTourButton.Visible = showcaseMode and not showcaseTour and not rideActive
+    top.Visible = not showcaseTour
+    bottom.Visible = not showcaseTour
+    if showcaseTour or not buildMode then
         left.Visible = false
         right.Visible = false
         future.Visible = false
@@ -1920,7 +2174,7 @@ local function setBuildMode(value)
     clearStroke()
     refreshPanels()
     ghost.Transparency = value and 0.46 or 1
-    draftFolder.Parent = value and workspace or nil
+    draftFolder.Parent = value and not showcaseTour and workspace or nil
     viewButton.Text = value and "EXPLORE" or "BUILD"
     if not value then
         hintLabel.Text = "Explore: WASD to walk, mouse to look. Click BUILD to return to your blueprint."
@@ -1935,6 +2189,28 @@ local function setBuildMode(value)
         refreshHint()
     end
 end
+
+tourEditButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    currentTool = "EditSlide"
+    menuOpen = false
+    setBuildMode(true)
+    refreshSelections()
+end)
+tourExploreButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    setBuildMode(false)
+end)
+tourRideButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    setBuildMode(false)
+    actions:FireServer({ type = "TestRide" })
+end)
+returnTourButton.MouseButton1Click:Connect(function()
+    if rideActive then return end
+    showcaseTour = true
+    setBuildMode(true)
+end)
 
 toolsToggle.MouseButton1Click:Connect(function()
     if mobileLayout and helpOpen then
@@ -2191,7 +2467,7 @@ local function selectSlide(id)
 end
 
 local function placeAt(screenPosition)
-    if not buildMode or not originX then
+    if showcaseTour or not buildMode or not originX then
         return
     end
     local x, z = cellAt(screenPosition)
@@ -2252,7 +2528,7 @@ local function placeAt(screenPosition)
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
-    if not buildMode or processed then
+    if showcaseTour or not buildMode or processed then
         return
     end
     if input.UserInputType == Enum.UserInputType.MouseButton2 then
@@ -2319,6 +2595,7 @@ updates.OnClientEvent:Connect(function(state)
     end
     cashLabel.Text = "$" .. tostring(state.cash or 0)
     riderLabel.Text = tostring(state.riders or 0) .. " riders"
+    tourStats.Text = "WATAPAK · " .. tostring(state.slides or 0) .. " slides · " .. tostring(state.riders or 0) .. " rides completed · gates " .. (state.open and "open" or "closed")
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true
     slideDetails = state.slideDetails or {}
@@ -2347,6 +2624,7 @@ rideCamera.OnClientEvent:Connect(function(action, direction)
     if action == "Start" then
         setBuildMode(false)
         rideActive = true
+        refreshPanels()
         rideDirection = direction
         camera.CameraType = Enum.CameraType.Scriptable
         hintLabel.Text = "Test ride: the camera follows every turn. You can build again when it ends."
@@ -2359,6 +2637,11 @@ rideCamera.OnClientEvent:Connect(function(action, direction)
         if humanoid then
             camera.CameraSubject = humanoid
         end
+        if showcaseMode then
+            showcaseTour = true
+            setBuildMode(true)
+        end
+        refreshPanels()
         refreshHint()
     end
 end)
@@ -2371,7 +2654,7 @@ local function syncOrigin()
 end
 player:GetAttributeChangedSignal("ParkReady"):Connect(syncOrigin)
 local function syncSaveAvailability()
-    saveLabel.Text = player:GetAttribute("SaveAvailable") == false and "SESSION ONLY · not saved" or ""
+    saveLabel.Text = showcaseMode and "SHOWCASE · session only" or player:GetAttribute("SaveAvailable") == false and "SESSION ONLY · not saved" or ""
 end
 player:GetAttributeChangedSignal("SaveAvailable"):Connect(syncSaveAvailability)
 syncSaveAvailability()
@@ -2397,6 +2680,15 @@ RunService.RenderStepped:Connect(function(deltaTime)
                 focus + flat * 5)
             camera.CFrame = camera.CFrame:Lerp(desired, math.min(1, deltaTime * 7))
         end
+        return
+    end
+    if showcaseTour and originX then
+        tourAngle += deltaTime * 0.035
+        camera.CameraType = Enum.CameraType.Scriptable
+        local focus = Vector3.new(originX, 5, -4)
+        local framing = math.max(1, 1.2 * camera.ViewportSize.Y / math.max(1, camera.ViewportSize.X))
+        camera.CFrame = CFrame.lookAt(focus + Vector3.new(math.sin(tourAngle) * 185, 145, math.cos(tourAngle) * 185) * framing, focus)
+        ghost.Transparency = 1
         return
     end
     if not buildMode or not originX then

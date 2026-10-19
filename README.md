@@ -2,6 +2,18 @@
 
 An early Roblox water park builder. The first playable loop is about shaping a custom slide, laying out a park that guests can navigate, and watching them use what you built.
 
+## Ready-built showcase: Lagoon Cove
+
+Open **WataPak-Showcase.rbxlx** in Roblox Studio and press **Play**. It starts with a slow camera tour of a complete island park:
+
+- Three editable, rideable slides with connected entrance paths and queues; guests arrive automatically and complete rides.
+- Snack stops, palms, sun loungers, pool terraces, a fountain plaza, and a river island with moving rafts.
+- **Ride a Slide** starts a guided ride and returns to the tour. **Walk Around** explores on foot. **Edit Park** opens the existing slide editor. **Park Tour** returns to the overview.
+
+The pool, river rafts, and fountains are animated scenery; swimming and player river rides are not implemented. Showcase edits last for the current Play session. The showcase does not load or overwrite saved parks, and restarting Play restores the designed park. The regular **WataPak.rbxlx** remains the blank-park builder.
+
+To share the demo, send **WataPak-Showcase.rbxlx** to your buddy; they need Roblox Studio to open it and press Play. This file has not been published as a Roblox experience.
+
 ## Play the prototype
 
 1. Sign in to **Roblox Studio** and open [`WataPak.rbxlx`](WataPak.rbxlx).
@@ -31,9 +43,11 @@ Roblox Studio uses [Rojo](https://rojo.space/docs/v7/getting-started/new-game/) 
 
 ```sh
 rojo build default.project.json -o WataPak.rbxlx
+rojo build showcase.project.json -o WataPak-Showcase.rbxlx
 luau tests/grid.luau
 luau tests/build_camera.luau
 luau tests/slide_track.luau
+luau tests/showcase.luau
 ```
 
 Edit the Luau files under `src/`, rebuild, and reopen the place file. The `.rbxlx` file is included for a simple first run. The project does not require the Rojo Studio plugin unless you want live syncing.

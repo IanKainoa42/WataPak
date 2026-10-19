@@ -1,0 +1,2731 @@
+<roblox version="4">
+  <Item class="ReplicatedStorage" referent="0">
+    <Properties>
+      <string name="Name">ReplicatedStorage</string>
+    </Properties>
+    <Item class="Folder" referent="1">
+      <Properties>
+        <string name="Name">Shared</string>
+      </Properties>
+      <Item class="ModuleScript" referent="2">
+        <Properties>
+          <string name="Name">BuildCamera</string>
+          <string name="Source"><![CDATA[local BuildCamera = {}
+
+BuildCamera.BaseHeight = 104
+BuildCamera.BaseDepth = 78
+BuildCamera.MinZoom = 0.45
+BuildCamera.MaxZoom = 1.8
+
+function BuildCamera.zoom(current, steps)
+    return math.clamp(current * (1 - steps * 0.18), BuildCamera.MinZoom, BuildCamera.MaxZoom)
+end
+
+function BuildCamera.panPixels(x, z, deltaX, deltaY, zoom, viewportHeight, fieldOfView, limit)
+    local distance = math.sqrt(BuildCamera.BaseHeight ^ 2 + BuildCamera.BaseDepth ^ 2)
+    local studsPerPixel = 2 * distance * zoom * math.tan(math.rad(fieldOfView / 2))
+        / math.max(viewportHeight, 1)
+    return math.clamp(x - deltaX * studsPerPixel, -limit, limit),
+        math.clamp(z - deltaY * studsPerPixel * 1.6, -limit, limit)
+end
+
+function BuildCamera.reset()
+    return 0, 0, 1
+end
+
+return BuildCamera
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="3">
+        <Properties>
+          <string name="Name">Config</string>
+          <string name="Source"><![CDATA[local Config = {}
+
+Config.CellSize = 4
+Config.MinCell = -9
+Config.MaxCell = 9
+Config.PlotSize = 80
+Config.PlotSpacing = 110
+Config.StartCash = 650
+Config.MaxSlides = 4
+Config.MinSlidePoints = 3
+Config.MaxSlidePoints = 7
+Config.SlideCurveSteps = 4
+
+Config.Prices = {
+    Entrance = 0,
+    Path = 5,
+    Queue = 8,
+    Snack = 80,
+    Palm = 20,
+    SlideBase = 180,
+    SlidePoint = 20,
+}
+
+Config.Palette = {
+    { name = "Lagoon", color = Color3.fromRGB(42, 214, 226) },
+    { name = "Sunset", color = Color3.fromRGB(255, 131, 89) },
+    { name = "Lime", color = Color3.fromRGB(178, 235, 76) },
+    { name = "Violet", color = Color3.fromRGB(166, 127, 255) },
+    { name = "Coral", color = Color3.fromRGB(255, 104, 164) },
+}
+
+function Config.SlidePrice(pointCount)
+    return Config.Prices.SlideBase + math.max(0, pointCount - Config.MinSlidePoints) * Config.Prices.SlidePoint
+end
+
+return Config
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="4">
+        <Properties>
+          <string name="Name">Grid</string>
+          <string name="Source"><![CDATA[local Grid = {}
+
+function Grid.key(x, z)
+    return tostring(x) .. ":" .. tostring(z)
+end
+
+function Grid.inBounds(x, z, config)
+    return x >= config.MinCell and x <= config.MaxCell and z >= config.MinCell and z <= config.MaxCell
+end
+
+function Grid.placementCell(kind, x, z, config)
+    return x, kind == "Entrance" and config.MaxCell or z
+end
+
+function Grid.firstFreeEntranceX(cells, config)
+    for offset = 0, math.max(-config.MinCell, config.MaxCell) do
+        local candidates = offset == 0 and { 0 } or { -offset, offset }
+        for _, x in candidates do
+            if x >= config.MinCell and x <= config.MaxCell
+                and cells[Grid.key(x, config.MaxCell)] == nil then
+                return x
+            end
+        end
+    end
+    return nil
+end
+
+function Grid.isWalkable(kind)
+    return kind == "Path" or kind == "Queue" or kind == "Entrance"
+end
+
+function Grid.adjacent(x, z)
+    return {
+        { x = x + 1, z = z },
+        { x = x - 1, z = z },
+        { x = x, z = z + 1 },
+        { x = x, z = z - 1 },
+    }
+end
+
+-- Connect two cursor samples with edge-sharing cells, even when input events skip tiles.
+function Grid.lineCells(startX, startZ, endX, endZ)
+    local cells = { { x = startX, z = startZ } }
+    local dx, dz = endX - startX, endZ - startZ
+    local countX, countZ = math.abs(dx), math.abs(dz)
+    local stepX, stepZ = dx >= 0 and 1 or -1, dz >= 0 and 1 or -1
+    local walkedX, walkedZ = 0, 0
+    local x, z = startX, startZ
+    while walkedX < countX or walkedZ < countZ do
+        if walkedX < countX and (walkedZ == countZ
+            or (walkedX + 0.5) / countX <= (walkedZ + 0.5) / countZ) then
+            walkedX += 1
+            x += stepX
+        else
+            walkedZ += 1
+            z += stepZ
+        end
+        table.insert(cells, { x = x, z = z })
+    end
+    return cells
+end
+
+-- Guests can reach a slide only through walkable tiles, ending on a queue tile.
+function Grid.routeToSlide(cells, entrance, slideStart, config)
+    if not entrance then
+        return nil
+    end
+
+    local startKey = Grid.key(entrance.x, entrance.z)
+    if cells[startKey] ~= "Entrance" then
+        return nil
+    end
+
+    local frontier = { { x = entrance.x, z = entrance.z } }
+    local first = 1
+    local previous = { [startKey] = false }
+
+    while first <= #frontier do
+        local current = frontier[first]
+        first += 1
+        local currentKey = Grid.key(current.x, current.z)
+
+        if cells[currentKey] == "Queue"
+            and math.abs(current.x - slideStart.x) + math.abs(current.z - slideStart.z) == 1 then
+            local route = {}
+            local stepKey = currentKey
+            while stepKey do
+                local colon = string.find(stepKey, ":", 1, true)
+                table.insert(route, 1, {
+                    x = tonumber(string.sub(stepKey, 1, colon - 1)),
+                    z = tonumber(string.sub(stepKey, colon + 1)),
+                })
+                stepKey = previous[stepKey]
+            end
+            return route
+        end
+
+        for _, neighbor in Grid.adjacent(current.x, current.z) do
+            local neighborKey = Grid.key(neighbor.x, neighbor.z)
+            if Grid.inBounds(neighbor.x, neighbor.z, config)
+                and previous[neighborKey] == nil
+                and Grid.isWalkable(cells[neighborKey]) then
+                previous[neighborKey] = currentKey
+                table.insert(frontier, neighbor)
+            end
+        end
+    end
+
+    return nil
+end
+
+function Grid.hasSnackByRoute(cells, route)
+    for _, step in route do
+        for _, neighbor in Grid.adjacent(step.x, step.z) do
+            if cells[Grid.key(neighbor.x, neighbor.z)] == "Snack" then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+return Grid
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="5">
+        <Properties>
+          <string name="Name">ShowcaseBlueprint</string>
+          <string name="Source"><![CDATA[-- A repeatable demo park. This data never replaces a player's saved park.
+local Blueprint = {}
+
+function Blueprint.create()
+    local cells, used = {}, {}
+    local function tile(x, z, kind)
+        local key = x .. ":" .. z
+        if used[key] then return end
+        used[key] = true
+        table.insert(cells, { x = x, z = z, kind = kind })
+    end
+    tile(0, 9, "Entrance")
+    for z = -1, 8 do tile(0, z, "Path") end
+    for x = -7, 7 do
+        if x ~= 0 then tile(x, 5, "Path") end
+    end
+    for _, x in { -6, 6 } do
+        for z = 2, 4 do tile(x, z, "Queue") end
+    end
+    tile(0, -2, "Queue")
+    tile(1, 7, "Snack")
+    for _, x in { -3, 3 } do
+        tile(x, 6, "Snack")
+        tile(x, 8, "Palm")
+    end
+    for _, x in { -9, 9 } do
+        for _, z in { -8, -2, 5, 8 } do tile(x, z, "Palm") end
+    end
+    return {
+        version = 1, cash = 5000, riders = 0, open = true, cells = cells,
+        slides = {
+            { color = 1, points = {
+                { x = -6, z = 1, height = 36 }, { x = -8, z = -3, height = 29 },
+                { x = -5, z = -7, height = 18 }, { x = -2, z = -5, height = 10 },
+                { x = -4, z = -1, height = 2 },
+            } },
+            { color = 2, points = {
+                { x = 6, z = 1, height = 32 }, { x = 8, z = -4, height = 23 },
+                { x = 5, z = -8, height = 15 }, { x = 2, z = -5, height = 8 },
+                { x = 4, z = -1, height = 2 },
+            } },
+            { color = 4, points = {
+                { x = 0, z = -3, height = 44 }, { x = -2, z = -7, height = 32 },
+                { x = 1, z = -9, height = 20 }, { x = 4, z = -7, height = 10 },
+                { x = 0, z = -5, height = 2 },
+            } },
+        },
+    }
+end
+return Blueprint
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="6">
+        <Properties>
+          <string name="Name">SlideTrack</string>
+          <string name="Source"><![CDATA[local SlideTrack = {}
+
+local function clamp(value, low, high)
+    return math.max(low, math.min(high, value))
+end
+
+local function curve(a, b, c, d, t)
+    local t2, t3 = t * t, t * t * t
+    return 0.5 * (2 * b + (-a + c) * t
+        + (2 * a - 5 * b + 4 * c - d) * t2
+        + (-a + 3 * b - 3 * c + d) * t3)
+end
+
+-- The same sampled centerline drives the draft preview, geometry, and riders.
+function SlideTrack.sample(points, cellSize, subdivisions, bounds)
+    if #points == 0 then
+        return {}, 0
+    end
+    if #points == 1 then
+        return { { x = points[1].x, z = points[1].z, height = points[1].height or 24 } }, 0
+    end
+    local samples = {}
+    local steps = subdivisions or 4
+    for index = 1, #points - 1 do
+        local before = points[math.max(1, index - 1)]
+        local start = points[index]
+        local finish = points[index + 1]
+        local after = points[math.min(#points, index + 2)]
+        for step = 0, steps - 1 do
+            local t = step / steps
+            local x = curve(before.x, start.x, finish.x, after.x, t)
+            local z = curve(before.z, start.z, finish.z, after.z, t)
+            if bounds then
+                x = clamp(x, bounds.MinCell, bounds.MaxCell)
+                z = clamp(z, bounds.MinCell, bounds.MaxCell)
+            end
+            table.insert(samples, { x = x, z = z })
+        end
+    end
+    local last = points[#points]
+    table.insert(samples, { x = last.x, z = last.z })
+
+    local distance = 0
+    samples[1].distance = 0
+    for index = 2, #samples do
+        local a, b = samples[index - 1], samples[index]
+        distance += math.sqrt((b.x - a.x) ^ 2 + (b.z - a.z) ^ 2) * cellSize
+        b.distance = distance
+    end
+    for _, sample in samples do
+        sample.height = distance > 0 and 24 - 22 * sample.distance / distance or 24
+    end
+    samples[#samples].height = 2
+    -- Interpolate custom heights without overshoot. Missing heights retain the
+    -- legacy automatic descent, so existing saved parks still load unchanged.
+    for index = 1, #points - 1 do
+        local firstIndex = (index - 1) * steps + 1
+        local lastIndex = index * steps + 1
+        local startHeight = points[index].height or samples[firstIndex].height
+        local endHeight = index + 1 == #points and 2
+            or points[index + 1].height or samples[lastIndex].height
+        local span = samples[lastIndex].distance - samples[firstIndex].distance
+        for sampleIndex = firstIndex, lastIndex - 1 do
+            local t = span > 0 and (samples[sampleIndex].distance - samples[firstIndex].distance) / span or 0
+            samples[sampleIndex].height = startHeight + (endHeight - startHeight) * t
+        end
+    end
+    local length = 0
+    for index = 2, #samples do
+        local a, b = samples[index - 1], samples[index]
+        length += math.sqrt(((b.x - a.x) ^ 2 + (b.z - a.z) ^ 2) * cellSize ^ 2
+            + (b.height - a.height) ^ 2)
+    end
+    return samples, length
+end
+
+function SlideTrack.validHeight(height, isFinish)
+    return height == nil or (type(height) == "number" and height == height
+        and height >= 2 and height <= 48 and (not isFinish or height == 2))
+end
+
+-- Freeze the current profile before changing one point so other heights stay put.
+function SlideTrack.adjustHeight(points, index, direction, cellSize, subdivisions, bounds)
+    if not points[index] or (#points > 1 and index == #points) then
+        return false
+    end
+    local samples = SlideTrack.sample(points, cellSize, subdivisions, bounds)
+    for pointIndex, node in points do
+        node.height = samples[(pointIndex - 1) * subdivisions + 1].height
+    end
+    local node = points[index]
+    local height = clamp(node.height + direction * cellSize, 2, 48)
+    local changed = height ~= node.height
+    node.height = height
+    return changed
+end
+
+function SlideTrack.canMove(points, index, x, z, bounds)
+    if not points[index] or type(x) ~= "number" or type(z) ~= "number"
+        or x % 1 ~= 0 or z % 1 ~= 0 or x < bounds.MinCell or x > bounds.MaxCell
+        or z < bounds.MinCell or z > bounds.MaxCell then
+        return false
+    end
+    for otherIndex, node in points do
+        if otherIndex ~= index and node.x == x and node.z == z then
+            return false
+        end
+        if math.abs(otherIndex - index) == 1 then
+            local spacing = math.sqrt((node.x - x) ^ 2 + (node.z - z) ^ 2)
+            if spacing < 2 or spacing > 8 then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+return SlideTrack
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="ServerScriptService" referent="7">
+    <Properties>
+      <string name="Name">ServerScriptService</string>
+    </Properties>
+    <Item class="Script" referent="8">
+      <Properties>
+        <string name="Name">Park</string>
+        <token name="RunContext">0</token>
+        <string name="Source"><![CDATA[local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local DataStoreService = game:GetService("DataStoreService")
+local TweenService = game:GetService("TweenService")
+
+local showcase = workspace:GetAttribute("ShowcaseMode") == true
+local shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(shared:WaitForChild("Config"))
+local Grid = require(shared:WaitForChild("Grid"))
+local SlideTrack = require(shared:WaitForChild("SlideTrack"))
+
+local remotes = Instance.new("Folder")
+remotes.Name = "WataPakRemotes"
+remotes.Parent = ReplicatedStorage
+
+local actions = Instance.new("RemoteEvent")
+actions.Name = "Actions"
+actions.Parent = remotes
+
+local updates = Instance.new("RemoteEvent")
+updates.Name = "Updates"
+updates.Parent = remotes
+
+local rideCamera = Instance.new("RemoteEvent")
+rideCamera.Name = "RideCamera"
+rideCamera.Parent = remotes
+
+local world = Instance.new("Folder")
+world.Name = "WataPakWorld"
+world.Parent = workspace
+
+local store
+local storeReady, storeResult = pcall(function()
+    return DataStoreService:GetDataStore("WataPak_Prototype_v1")
+end)
+if storeReady then
+    store = storeResult
+end
+local plots = {}
+local occupiedSlots = {}
+local activeRides = {}
+local lastAction = {}
+local startingPlayers = {}
+
+local function isGridNumber(value)
+    return type(value) == "number" and value == value and value % 1 == 0
+end
+
+local function validCell(x, z)
+    return isGridNumber(x) and isGridNumber(z) and Grid.inBounds(x, z, Config)
+end
+
+local function paletteColor(index)
+    if not isGridNumber(index) or not Config.Palette[index] then
+        return Config.Palette[1].color
+    end
+    return Config.Palette[index].color
+end
+
+local function part(parent, name, size, cframe, color, material)
+    local item = Instance.new("Part")
+    item.Name = name
+    item.Size = size
+    item.CFrame = cframe
+    item.Anchored = true
+    item.Color = color
+    item.Material = material or Enum.Material.SmoothPlastic
+    item.TopSurface = Enum.SurfaceType.Smooth
+    item.BottomSurface = Enum.SurfaceType.Smooth
+    item.Parent = parent
+    return item
+end
+
+local function label(parent, text, width, height)
+    local gui = Instance.new("BillboardGui")
+    gui.Name = "Label"
+    gui.Size = UDim2.fromOffset(width or 180, height or 44)
+    gui.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
+    gui.AlwaysOnTop = true
+    gui.MaxDistance = 110
+    gui.Parent = parent
+
+    local textLabel = Instance.new("TextLabel")
+    textLabel.BackgroundColor3 = Color3.fromRGB(15, 35, 50)
+    textLabel.BackgroundTransparency = 0.12
+    textLabel.BorderSizePixel = 0
+    textLabel.Size = UDim2.fromScale(1, 1)
+    textLabel.Font = Enum.Font.GothamBold
+    textLabel.TextScaled = true
+    textLabel.TextColor3 = Color3.new(1, 1, 1)
+    textLabel.Text = text
+    textLabel.Parent = gui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 9)
+    corner.Parent = textLabel
+    return gui, textLabel
+end
+
+local function point(plot, gx, gz, height)
+    return Vector3.new(plot.originX + gx * Config.CellSize, height, gz * Config.CellSize)
+end
+
+local function slidePositions(plot, slide)
+    local positions = {}
+    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config)
+    for _, sample in samples do
+        table.insert(positions, point(plot, sample.x, sample.z, sample.height))
+    end
+    return positions
+end
+
+local function trackDirection(positions, index)
+    local before = positions[math.max(1, index - 1)]
+    local after = positions[math.min(#positions, index + 1)]
+    local delta = after - before
+    return delta.Magnitude > 0.001 and delta.Unit or Vector3.new(0, 0, -1)
+end
+
+local function renderTile(plot, gx, gz, kind)
+    local key = Grid.key(gx, gz)
+    local model = Instance.new("Model")
+    model.Name = kind .. "_" .. key
+    model.Parent = plot.builds
+    plot.tileModels[key] = model
+    local center = point(plot, gx, gz, 0)
+
+    if kind == "Path" or kind == "Queue" or kind == "Entrance" then
+        local color = kind == "Queue" and Color3.fromRGB(255, 203, 111)
+            or Color3.fromRGB(236, 230, 204)
+        local tile = part(model, kind, Vector3.new(3.92, 0.24, 3.92), CFrame.new(center + Vector3.new(0, 0.1, 0)), color)
+        if kind == "Queue" then
+            for side = -1, 1, 2 do
+                local rail = part(model, "Queue rail", Vector3.new(0.2, 1.3, 3.8),
+                    CFrame.new(center + Vector3.new(side * 1.8, 0.75, 0)), Color3.fromRGB(30, 98, 118))
+                rail.CanCollide = false
+            end
+        elseif kind == "Entrance" then
+            for side = -1, 1, 2 do
+                part(model, "Gate post", Vector3.new(0.65, 6, 0.65),
+                    CFrame.new(center + Vector3.new(side * 1.65, 3, 0)), Color3.fromRGB(24, 152, 169))
+            end
+            local crossbar = part(model, "WataPak gate", Vector3.new(4, 0.8, 0.8),
+                CFrame.new(center + Vector3.new(0, 6, 0)), Color3.fromRGB(24, 152, 169))
+            label(crossbar, "WATAPAK", 110, 25)
+        end
+        return tile
+    end
+
+    if kind == "Snack" then
+        part(model, "Counter", Vector3.new(3.7, 2.4, 3.7),
+            CFrame.new(center + Vector3.new(0, 1.2, 0)), Color3.fromRGB(255, 231, 167))
+        local roof = part(model, "Awning", Vector3.new(4.6, 0.45, 4.6),
+            CFrame.new(center + Vector3.new(0, 2.9, 0)), Color3.fromRGB(255, 123, 112))
+        label(roof, "SNACKS", 110, 32)
+    elseif kind == "Palm" then
+        part(model, "Trunk", Vector3.new(0.7, 6, 0.7),
+            CFrame.new(center + Vector3.new(0, 3, 0)), Color3.fromRGB(135, 92, 65), Enum.Material.Wood)
+        for angle = 0, 300, 60 do
+            local direction = CFrame.Angles(0, math.rad(angle), math.rad(28))
+            part(model, "Palm leaf", Vector3.new(0.6, 0.3, 5),
+                CFrame.new(center + Vector3.new(0, 6.2, 0)) * direction * CFrame.new(0, 0, -2),
+                Color3.fromRGB(57, 177, 99), Enum.Material.Grass)
+        end
+    end
+    return nil
+end
+
+local function ridePlayer(plot, slide, player)
+    if activeRides[player] or not slide.model or not slide.model.Parent then
+        return false
+    end
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if not root or not humanoid or humanoid.Health <= 0 then
+        return false
+    end
+    local positions = slidePositions(plot, slide)
+    activeRides[player] = true
+    slide.riders = (slide.riders or 0) + 1
+    task.spawn(function()
+        root.Anchored = true
+        humanoid.PlatformStand = true
+        local firstDirection = trackDirection(positions, 1)
+        root.CFrame = CFrame.lookAt(positions[1] + Vector3.new(0, 3, 0),
+            positions[1] + Vector3.new(0, 3, 0) + firstDirection)
+        rideCamera:FireClient(player, "Start", firstDirection)
+        for index = 2, #positions do
+            if not root.Parent or not slide.model.Parent or humanoid.Health <= 0 then
+                break
+            end
+            local direction = trackDirection(positions, index)
+            rideCamera:FireClient(player, "Segment", direction)
+            local destination = positions[index] + Vector3.new(0, 3, 0)
+            local duration = math.max(0.09, (positions[index] - positions[index - 1]).Magnitude / 28)
+            local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+                CFrame = CFrame.lookAt(destination, destination + direction),
+            })
+            tween:Play()
+            tween.Completed:Wait()
+        end
+        if root.Parent then
+            root.Anchored = false
+        end
+        if humanoid.Parent then
+            humanoid.PlatformStand = false
+        end
+        if player.Parent then
+            rideCamera:FireClient(player, "Stop")
+        end
+        activeRides[player] = nil
+        slide.riders = math.max(0, (slide.riders or 1) - 1)
+    end)
+    return true
+end
+
+local function renderSlide(plot, slide)
+    local model = Instance.new("Model")
+    model.Name = "Custom slide " .. slide.id
+    model:SetAttribute("SlideId", slide.id)
+    model.Parent = plot.builds
+    slide.model = model
+
+    local positions = slidePositions(plot, slide)
+    local color = paletteColor(slide.color)
+    local first = positions[1]
+    local tower = part(model, "Tower", Vector3.new(3.5, first.Y - 0.4, 3.5),
+        CFrame.new(first.X, first.Y / 2, first.Z), Color3.fromRGB(246, 246, 233))
+    tower:SetAttribute("SlideId", slide.id)
+    local platform = part(model, "Start platform", Vector3.new(8, 0.8, 8),
+        CFrame.new(first), Color3.fromRGB(28, 138, 159))
+    platform:SetAttribute("SlideId", slide.id)
+    local pad = part(model, "Ride here", Vector3.new(6, 0.5, 6),
+        CFrame.new(first.X, 0.45, first.Z), Color3.fromRGB(255, 206, 92))
+    pad:SetAttribute("SlideId", slide.id)
+    label(pad, "RIDE SLIDE", 130, 34)
+
+    local prompt = Instance.new("ProximityPrompt")
+    prompt.ActionText = "Ride"
+    prompt.ObjectText = "Custom waterslide"
+    prompt.KeyboardKeyCode = Enum.KeyCode.E
+    prompt.MaxActivationDistance = 11
+    prompt.RequiresLineOfSight = false
+    prompt.Parent = pad
+
+    prompt.Triggered:Connect(function(rider)
+        ridePlayer(plot, slide, rider)
+    end)
+
+    for index = 2, #positions do
+        local a = positions[index - 1]
+        local b = positions[index]
+        local length = (b - a).Magnitude
+        local frame = CFrame.lookAt((a + b) / 2, b)
+        local floor = part(model, "Slide floor", Vector3.new(6.2, 0.5, length + 0.3), frame, color)
+        floor:SetAttribute("SlideId", slide.id)
+        for side = -1, 1, 2 do
+            local rail = part(model, "Slide wall", Vector3.new(0.45, 2.6, length + 0.3),
+                frame * CFrame.new(side * 3, 1.25, 0), color)
+            rail:SetAttribute("SlideId", slide.id)
+        end
+    end
+
+    for index = 1 + Config.SlideCurveSteps, #positions - 1, Config.SlideCurveSteps do
+        local position = positions[index]
+        local support = part(model, "Slide support", Vector3.new(1.5, position.Y, 1.5),
+            CFrame.new(position.X, position.Y / 2, position.Z), Color3.fromRGB(236, 240, 228))
+        support:SetAttribute("SlideId", slide.id)
+    end
+
+    local finish = positions[#positions]
+    local pool = part(model, "Splash pool", Vector3.new(10, 0.4, 10),
+        CFrame.new(finish.X, 0.25, finish.Z), Color3.fromRGB(42, 183, 226), Enum.Material.Glass)
+    pool.Transparency = 0.18
+    pool:SetAttribute("SlideId", slide.id)
+end
+
+local function validateSlidePoints(points)
+    if type(points) ~= "table" or #points < Config.MinSlidePoints or #points > Config.MaxSlidePoints then
+        return false
+    end
+    local seen = {}
+    for index = 1, #points do
+        local node = points[index]
+        if type(node) ~= "table" or not validCell(node.x, node.z)
+            or not SlideTrack.validHeight(node.height, index == #points) then
+            return false
+        end
+        local key = Grid.key(node.x, node.z)
+        if seen[key] then
+            return false
+        end
+        seen[key] = true
+        if index > 1 then
+            local previous = points[index - 1]
+            local distance = math.sqrt((node.x - previous.x) ^ 2 + (node.z - previous.z) ^ 2)
+            if distance < 2 or distance > 8 then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function copySlidePoints(points)
+    local clean = {}
+    for index = 1, #points do
+        clean[index] = { x = points[index].x, z = points[index].z, height = points[index].height }
+    end
+    return clean
+end
+
+local function reachableSlide(plot, startIndex)
+    for offset = 0, #plot.slides - 1 do
+        local slide = plot.slides[((startIndex or 1) - 1 + offset) % #plot.slides + 1]
+        local route = Grid.routeToSlide(plot.cells, plot.entrance, slide.points[1], Config)
+        if route then
+            return slide, route
+        end
+    end
+    return nil, nil
+end
+
+local function statusFor(plot)
+    if not plot.entrance then
+        return "Click PLACE ENTRANCE to add your free gate."
+    end
+    if #plot.slides == 0 then
+        return "Build a slide. Then connect a queue to its tower."
+    end
+    local slide = reachableSlide(plot)
+    if not slide then
+        return "Guests need a path and queue connected to a slide tower."
+    end
+    if plot.open then
+        return "Park open! Guests are heading to your slides."
+    end
+    return "Ready to open! Guests will arrive right away."
+end
+
+local function sendState(plot, message, clearDraft)
+    if not plot.player.Parent then
+        return
+    end
+    local slideDetails = {}
+    for _, slide in plot.slides do
+        table.insert(slideDetails, {
+            id = slide.id,
+            points = slide.points,
+            color = slide.color,
+        })
+    end
+    updates:FireClient(plot.player, {
+        cash = plot.cash,
+        riders = plot.riders,
+        open = plot.open,
+        slides = #plot.slides,
+        slideDetails = slideDetails,
+        hasEntrance = plot.entrance ~= nil,
+        status = statusFor(plot),
+        message = message,
+        clearDraft = clearDraft == true,
+    })
+end
+
+local function serialize(plot)
+    local cells = {}
+    for key, kind in plot.cells do
+        local location = plot.cellCoords[key]
+        table.insert(cells, { x = location.x, z = location.z, kind = kind })
+    end
+    local slides = {}
+    for _, slide in plot.slides do
+        table.insert(slides, { points = slide.points, color = slide.color })
+    end
+    return {
+        version = 1,
+        cash = plot.cash,
+        riders = plot.riders,
+        open = plot.open,
+        cells = cells,
+        slides = slides,
+    }
+end
+
+local function save(plot)
+    if not plot.dirty or not plot.saveEnabled then
+        return
+    end
+    if not store then
+        plot.player:SetAttribute("SaveAvailable", false)
+        return
+    end
+    local snapshot = serialize(plot)
+    local success, err = pcall(function()
+        store:SetAsync("player_" .. plot.player.UserId, snapshot)
+    end)
+    if success then
+        plot.dirty = false
+        plot.player:SetAttribute("SaveAvailable", true)
+    else
+        plot.player:SetAttribute("SaveAvailable", false)
+        warn("WataPak save failed: " .. tostring(err))
+    end
+end
+
+local function restore(plot, data)
+    if type(data) ~= "table" or data.version ~= 1 then
+        return
+    end
+    if type(data.cash) == "number" and data.cash == data.cash then
+        plot.cash = math.clamp(math.floor(data.cash), 0, 100000000)
+    end
+    if type(data.riders) == "number" and data.riders == data.riders then
+        plot.riders = math.clamp(math.floor(data.riders), 0, 100000000)
+    end
+    if type(data.cells) == "table" then
+        for _, entry in data.cells do
+            if type(entry) == "table" and validCell(entry.x, entry.z)
+                and (entry.kind == "Entrance" or entry.kind == "Path" or entry.kind == "Queue"
+                    or entry.kind == "Snack" or entry.kind == "Palm") then
+                local key = Grid.key(entry.x, entry.z)
+                if not plot.cells[key] and (entry.kind ~= "Entrance" or not plot.entrance) then
+                    plot.cells[key] = entry.kind
+                    plot.cellCoords[key] = { x = entry.x, z = entry.z }
+                    if entry.kind == "Entrance" then
+                        plot.entrance = { x = entry.x, z = entry.z }
+                    end
+                    renderTile(plot, entry.x, entry.z, entry.kind)
+                end
+            end
+        end
+    end
+    if type(data.slides) == "table" then
+        for _, entry in data.slides do
+            if type(entry) == "table" and validateSlidePoints(entry.points)
+                and #plot.slides < Config.MaxSlides then
+                local slide = {
+                    id = plot.nextSlideId,
+                    points = copySlidePoints(entry.points),
+                    color = Config.Palette[entry.color] and entry.color or 1,
+                }
+                plot.nextSlideId += 1
+                table.insert(plot.slides, slide)
+                renderSlide(plot, slide)
+            end
+        end
+    end
+    plot.open = data.open == true and reachableSlide(plot) ~= nil
+end
+
+local function allocateSlot()
+    for slot = 1, 6 do
+        if not occupiedSlots[slot] then
+            occupiedSlots[slot] = true
+            return slot
+        end
+    end
+    return nil
+end
+
+local function createPlot(player, slot)
+    local originX = (slot - 1) * (showcase and 240 or Config.PlotSpacing)
+    local model = Instance.new("Model")
+    model.Name = "Park_" .. player.UserId
+    model:SetAttribute("OwnerUserId", player.UserId)
+    model.Parent = world
+    local builds = Instance.new("Folder")
+    builds.Name = "Builds"
+    builds.Parent = model
+    local guests = Instance.new("Folder")
+    guests.Name = "Guests"
+    guests.Parent = model
+    part(model, "Sand plot", Vector3.new(Config.PlotSize, 2, Config.PlotSize),
+        CFrame.new(originX, -1, 0), Color3.fromRGB(244, 220, 158), Enum.Material.Sand)
+    part(model, "Boardwalk", Vector3.new(20, 0.4, 10),
+        CFrame.new(originX, 0.25, 45), Color3.fromRGB(171, 117, 81), Enum.Material.WoodPlanks)
+
+    local plot = {
+        player = player,
+        slot = slot,
+        originX = originX,
+        model = model,
+        builds = builds,
+        guests = guests,
+        tileModels = {},
+        cells = {},
+        cellCoords = {},
+        entrance = nil,
+        slides = {},
+        nextSlideId = 1,
+        cash = Config.StartCash,
+        riders = 0,
+        open = false,
+        active = true,
+        ready = false,
+        dirty = false,
+        saveEnabled = false,
+        guestCount = 0,
+        queueCount = 0,
+    }
+    plots[player] = plot
+    player:SetAttribute("PlotOriginX", originX)
+    player:SetAttribute("SaveAvailable", store ~= nil)
+
+    local function positionCharacter(character)
+        local root = character:WaitForChild("HumanoidRootPart", 10)
+        if root then
+            character:PivotTo(CFrame.new(originX, 5, 46))
+        end
+    end
+    player.CharacterAdded:Connect(positionCharacter)
+    if player.Character then
+        task.spawn(positionCharacter, player.Character)
+    end
+
+    if showcase then
+        restore(plot, require(shared.ShowcaseBlueprint).create())
+        require(script.Parent.ShowcaseScenery).build(plot)
+        player:SetAttribute("SaveAvailable", false)
+    elseif store then
+        local success, data = pcall(function()
+            return store:GetAsync("player_" .. player.UserId)
+        end)
+        if success then
+            restore(plot, data)
+            plot.saveEnabled = true
+        else
+            player:SetAttribute("SaveAvailable", false)
+            warn("WataPak load failed; using a temporary park: " .. tostring(data))
+        end
+    else
+        player:SetAttribute("SaveAvailable", false)
+    end
+
+    plot.ready = true
+    player:SetAttribute("ParkReady", true)
+    sendState(plot)
+    return plot
+end
+
+local function bubble(guest, words)
+    local gui, textLabel = label(guest, words, 185, 43)
+    task.delay(2.3, function()
+        if gui.Parent then
+            gui:Destroy()
+        end
+    end)
+    return textLabel
+end
+
+local function moveGuest(guest, destination, duration)
+    if not guest.Parent then
+        return
+    end
+    local tween = TweenService:Create(guest, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
+        Position = destination,
+    })
+    tween:Play()
+    tween.Completed:Wait()
+end
+
+local function spawnGuest(plot)
+    if not plot.active or not plot.entrance or plot.guestCount >= 8 then
+        return
+    end
+    plot.guestCount += 1
+    task.spawn(function()
+        local entrance = plot.entrance
+        local guest = part(plot.guests, "Guest", Vector3.new(1.9, 2.5, 1.9),
+            CFrame.new(point(plot, entrance.x, entrance.z, 2.2)),
+            Color3.fromHSV(math.random(), 0.55, 0.97))
+        guest.Shape = Enum.PartType.Ball
+        guest.CanCollide = false
+        local slide, route = reachableSlide(plot, showcase and #plot.slides > 0 and math.random(1, #plot.slides) or 1)
+        if not slide or not route then
+            bubble(guest, "How do I reach a slide?")
+            task.wait(2.3)
+        else
+            plot.cash += 10
+            plot.dirty = true
+            sendState(plot)
+            for _, step in route do
+                if not plot.active or not guest.Parent then
+                    break
+                end
+                moveGuest(guest, point(plot, step.x, step.z, 2.2), 0.31)
+            end
+            if plot.active and guest.Parent and slide.model.Parent then
+                plot.queueCount += 1
+                if plot.queueCount >= 3 then
+                    bubble(guest, "This line is long!")
+                end
+                task.wait(1.3 + plot.queueCount * 0.35)
+                plot.queueCount = math.max(0, plot.queueCount - 1)
+                slide.guestRiders = (slide.guestRiders or 0) + 1
+                local positions = slidePositions(plot, slide)
+                moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), 0.5)
+                for index = 2, #positions do
+                    if not plot.active or not guest.Parent or not slide.model.Parent then
+                        break
+                    end
+                    local duration = math.max(0.08, (positions[index] - positions[index - 1]).Magnitude / 32)
+                    moveGuest(guest, positions[index] + Vector3.new(0, 2, 0), duration)
+                end
+                slide.guestRiders = math.max(0, (slide.guestRiders or 1) - 1)
+                if plot.active and guest.Parent and slide.model.Parent then
+                    plot.cash += 15
+                    plot.riders += 1
+                    if Grid.hasSnackByRoute(plot.cells, route) then
+                        plot.cash += 8
+                        bubble(guest, "Snack break!")
+                    else
+                        bubble(guest, "That was fun! I'm hungry.")
+                    end
+                    plot.dirty = true
+                    sendState(plot)
+                    task.wait(2)
+                end
+            end
+        end
+        guest:Destroy()
+        plot.guestCount = math.max(0, plot.guestCount - 1)
+    end)
+end
+
+local function guestLoop(plot)
+    while plot.active do
+        task.wait(showcase and 1.1 or 2.4)
+        if plot.open then
+            spawnGuest(plot)
+        end
+    end
+end
+
+local function placeTile(plot, payload)
+    local kind = payload.kind
+    local x, z = payload.x, payload.z
+    if not validCell(x, z) or (kind ~= "Entrance" and kind ~= "Path" and kind ~= "Queue"
+        and kind ~= "Snack" and kind ~= "Palm") then
+        return "Invalid placement."
+    end
+    x, z = Grid.placementCell(kind, x, z, Config)
+    if kind == "Entrance" and plot.entrance then
+        return "Your entrance is already built. Use Erase to move it."
+    end
+    local key = Grid.key(x, z)
+    if plot.cells[key] then
+        return "That space is occupied. Use Erase to change it."
+    end
+    local price = Config.Prices[kind]
+    if plot.cash < price then
+        return "Not enough park cash yet."
+    end
+    plot.cash -= price
+    plot.cells[key] = kind
+    plot.cellCoords[key] = { x = x, z = z }
+    if kind == "Entrance" then
+        plot.entrance = { x = x, z = z }
+    end
+    renderTile(plot, x, z, kind)
+    plot.dirty = true
+    return kind .. " placed."
+end
+
+local function placeStroke(plot, payload)
+    if (payload.kind ~= "Path" and payload.kind ~= "Queue")
+        or type(payload.cells) ~= "table" or #payload.cells == 0 or #payload.cells > 128 then
+        return "Invalid path drag."
+    end
+    local previous
+    for _, cell in payload.cells do
+        if type(cell) ~= "table" or not validCell(cell.x, cell.z) then
+            return "Invalid path drag."
+        end
+        if previous and math.abs(cell.x - previous.x) + math.abs(cell.z - previous.z) ~= 1 then
+            return "Drag across neighboring tiles."
+        end
+        previous = cell
+    end
+    local placed = 0
+    for _, cell in payload.cells do
+        if not plot.cells[Grid.key(cell.x, cell.z)] then
+            if plot.cash < Config.Prices[payload.kind] then
+                break
+            end
+            placeTile(plot, { kind = payload.kind, x = cell.x, z = cell.z })
+            placed += 1
+        end
+    end
+    if placed == 0 then
+        return plot.cash < Config.Prices[payload.kind] and "Not enough park cash yet."
+            or "Those tiles are already occupied."
+    end
+    return placed .. " " .. string.lower(payload.kind) .. " tile(s) placed."
+end
+
+local function removeTile(plot, payload)
+    if not validCell(payload.x, payload.z) then
+        return "Invalid location."
+    end
+    local key = Grid.key(payload.x, payload.z)
+    local kind = plot.cells[key]
+    if not kind then
+        return "Nothing to erase here."
+    end
+    if kind == "Entrance" then
+        plot.entrance = nil
+    end
+    plot.cells[key] = nil
+    plot.cellCoords[key] = nil
+    plot.cash += math.floor(Config.Prices[kind] / 2)
+    if plot.tileModels[key] then
+        plot.tileModels[key]:Destroy()
+        plot.tileModels[key] = nil
+    end
+    plot.dirty = true
+    return kind .. " removed."
+end
+
+local function addSlide(plot, payload)
+    if #plot.slides >= Config.MaxSlides then
+        return "This prototype supports up to four slides.", false
+    end
+    if not validateSlidePoints(payload.points) then
+        return "Use 3–7 points, spaced 8–32 studs apart.", false
+    end
+    local first = payload.points[1]
+    if plot.cells[Grid.key(first.x, first.z)] then
+        return "The slide tower needs an empty tile.", false
+    end
+    for _, existing in plot.slides do
+        local tower = existing.points[1]
+        if tower.x == first.x and tower.z == first.z then
+            return "A slide tower already occupies that tile.", false
+        end
+    end
+    local price = Config.SlidePrice(#payload.points)
+    if plot.cash < price then
+        return "Not enough park cash for this slide.", false
+    end
+    plot.cash -= price
+    local color = isGridNumber(payload.color) and Config.Palette[payload.color] and payload.color or 1
+    local slide = {
+        id = plot.nextSlideId,
+        points = copySlidePoints(payload.points),
+        color = color,
+    }
+    plot.nextSlideId += 1
+    table.insert(plot.slides, slide)
+    renderSlide(plot, slide)
+    plot.lastEditedSlideId = slide.id
+    plot.dirty = true
+    return "Custom slide built! Connect a queue to its tower.", true
+end
+
+local function findSlide(plot, id)
+    for index, slide in plot.slides do
+        if slide.id == id then
+            return slide, index
+        end
+    end
+    return nil, nil
+end
+
+local function updateSlide(plot, payload)
+    local slide = isGridNumber(payload.slideId) and findSlide(plot, payload.slideId) or nil
+    if not slide then
+        return "That slide no longer exists.", false
+    end
+    if (slide.riders or 0) + (slide.guestRiders or 0) > 0 then
+        return "Wait until riders finish before editing this slide.", false
+    end
+    if not validateSlidePoints(payload.points) then
+        return "Use 3–7 points, spaced 8–32 studs apart.", false
+    end
+    local first = payload.points[1]
+    if plot.cells[Grid.key(first.x, first.z)] then
+        return "The slide tower needs an empty tile.", false
+    end
+    for _, other in plot.slides do
+        if other ~= slide and other.points[1].x == first.x and other.points[1].z == first.z then
+            return "Another slide tower already occupies that tile.", false
+        end
+    end
+    local difference = Config.SlidePrice(#payload.points) - Config.SlidePrice(#slide.points)
+    if plot.cash < difference then
+        return "Not enough park cash for the extra slide point.", false
+    end
+    if not isGridNumber(payload.color) or not Config.Palette[payload.color] then
+        return "Choose a slide color first.", false
+    end
+    plot.cash -= difference
+    slide.model:Destroy()
+    slide.points = copySlidePoints(payload.points)
+    slide.color = payload.color
+    renderSlide(plot, slide)
+    plot.lastEditedSlideId = slide.id
+    plot.open = plot.open and reachableSlide(plot) ~= nil
+    plot.dirty = true
+    return "Slide updated. Test ride your new route!", true
+end
+
+actions.OnServerEvent:Connect(function(player, payload)
+    local plot = plots[player]
+    if not plot or not plot.ready or type(payload) ~= "table" then
+        return
+    end
+    if payload.type == "RequestState" then
+        sendState(plot)
+        return
+    end
+    local now = os.clock()
+    if now - (lastAction[player] or 0) < 0.08 then
+        return
+    end
+    lastAction[player] = now
+
+    local message
+    local clearDraft = false
+    if payload.type == "QuickEntrance" then
+        if plot.entrance then
+            message = "Your entrance is already built."
+        else
+            local x = Grid.firstFreeEntranceX(plot.cells, Config)
+            message = x and placeTile(plot, { kind = "Entrance", x = x, z = Config.MaxCell })
+                or "Clear a space along the boardwalk to place an entrance."
+        end
+    elseif payload.type == "Place" then
+        message = placeTile(plot, payload)
+    elseif payload.type == "PlaceStroke" then
+        message = placeStroke(plot, payload)
+    elseif payload.type == "TestRide" then
+        local slide = plot.lastEditedSlideId and findSlide(plot, plot.lastEditedSlideId)
+            or plot.slides[#plot.slides]
+        message = not slide and "Build a slide first."
+            or ridePlayer(plot, slide, player) and "Test riding slide #" .. slide.id .. "!"
+            or "Wait until your current ride ends."
+    elseif payload.type == "Erase" then
+        if isGridNumber(payload.slideId) then
+            local slide, index = findSlide(plot, payload.slideId)
+            if slide then
+                if (slide.riders or 0) + (slide.guestRiders or 0) > 0 then
+                    message = "Wait until riders finish before removing this slide."
+                else
+                    plot.cash += math.floor(Config.SlidePrice(#slide.points) / 2)
+                    slide.model:Destroy()
+                    table.remove(plot.slides, index)
+                    plot.open = plot.open and reachableSlide(plot) ~= nil
+                    plot.dirty = true
+                    message = "Slide removed."
+                end
+            else
+                message = "Slide not found."
+            end
+        else
+            message = removeTile(plot, payload)
+        end
+    elseif payload.type == "AddSlide" then
+        message, clearDraft = addSlide(plot, payload)
+    elseif payload.type == "UpdateSlide" then
+        message, clearDraft = updateSlide(plot, payload)
+    elseif payload.type == "Recolor" then
+        local slide = isGridNumber(payload.slideId) and findSlide(plot, payload.slideId) or nil
+        if slide and isGridNumber(payload.color) and Config.Palette[payload.color] then
+            slide.color = payload.color
+            for _, item in slide.model:GetDescendants() do
+                if item:IsA("BasePart") and (item.Name == "Slide floor" or item.Name == "Slide wall") then
+                    item.Color = paletteColor(slide.color)
+                end
+            end
+            plot.dirty = true
+            message = "Slide color updated."
+        else
+            message = "Select a slide and a color first."
+        end
+    elseif payload.type == "Open" then
+        if payload.value ~= true then
+            plot.open = false
+            plot.dirty = true
+            message = "Park closed."
+        elseif not plot.entrance or #plot.slides == 0 or not reachableSlide(plot) then
+            message = "Connect the entrance, path, queue, and slide first."
+        else
+            plot.open = true
+            plot.dirty = true
+            message = "Gates open!"
+        end
+    else
+        return
+    end
+    sendState(plot, message, clearDraft)
+end)
+
+local function onPlayerAdded(player)
+    if plots[player] or startingPlayers[player] then
+        return
+    end
+    startingPlayers[player] = true
+    local slot = allocateSlot()
+    if not slot then
+        startingPlayers[player] = nil
+        player:Kick("This prototype server is full. Please join another server.")
+        return
+    end
+    local plot = createPlot(player, slot)
+    startingPlayers[player] = nil
+    task.spawn(guestLoop, plot)
+    task.spawn(function()
+        while plot.active do
+            task.wait(45)
+            if plot.active then
+                save(plot)
+            end
+        end
+    end)
+end
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+for _, player in Players:GetPlayers() do
+    task.spawn(onPlayerAdded, player)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+    local plot = plots[player]
+    if not plot then
+        return
+    end
+    plot.active = false
+    save(plot)
+    occupiedSlots[plot.slot] = nil
+    plots[player] = nil
+    lastAction[player] = nil
+    activeRides[player] = nil
+    plot.model:Destroy()
+end)
+
+game:BindToClose(function()
+    for _, plot in plots do
+        save(plot)
+    end
+end)
+]]></string>
+      </Properties>
+    </Item>
+    <Item class="ModuleScript" referent="9">
+      <Properties>
+        <string name="Name">ShowcaseScenery</string>
+        <string name="Source"><![CDATA[local RunService = game:GetService("RunService")
+local Scenery = {}
+
+function Scenery.build(plot)
+    local root = Instance.new("Folder")
+    root.Name = "Lagoon Cove scenery"
+    root.Parent = plot.model
+    local ivory = Color3.fromRGB(248, 236, 207)
+    local teal = Color3.fromRGB(26, 146, 156)
+    local blue = Color3.fromRGB(38, 188, 218)
+    local green = Color3.fromRGB(61, 153, 83)
+    local function block(name, x, y, z, sx, sy, sz, color, material)
+        local p = Instance.new("Part")
+        p.Name = name
+        p.Anchored = true
+        p.Size = Vector3.new(sx, sy, sz)
+        p.Position = Vector3.new(plot.originX + x, y, z)
+        p.Color = color
+        p.Material = material or Enum.Material.SmoothPlastic
+        p.TopSurface = Enum.SurfaceType.Smooth
+        p.BottomSurface = Enum.SurfaceType.Smooth
+        p.Parent = root
+        return p
+    end
+    local function sign(text, x, y, z, width)
+        local p = block(text, x, y, z, width, 4, 0.6, teal)
+        for _, face in { Enum.NormalId.Front, Enum.NormalId.Back } do
+            local gui = Instance.new("SurfaceGui")
+            gui.Face = face
+            gui.CanvasSize = Vector2.new(800, 150)
+            gui.Parent = p
+            local label = Instance.new("TextLabel")
+            label.Size = UDim2.fromScale(1, 1)
+            label.BackgroundTransparency = 1
+            label.Text = text
+            label.Font = Enum.Font.GothamBlack
+            label.TextScaled = true
+            label.TextColor3 = ivory
+            label.Parent = gui
+        end
+    end
+    local function palm(x, z, height)
+        local trunk = block("Palm trunk", x, height / 2, z, 1, height, 1, Color3.fromRGB(143, 106, 70), Enum.Material.Wood)
+        trunk.CFrame *= CFrame.Angles(0, 0, math.rad(6))
+        for i = 1, 7 do
+            local leaf = block("Palm frond", x, height, z, 2.1, 0.45, 9, green)
+            leaf.CFrame = CFrame.new(plot.originX + x, height, z)
+                * CFrame.Angles(0, i * math.pi * 2 / 7, math.rad(12)) * CFrame.new(0, 0, -3.2)
+            leaf.CanCollide = false
+        end
+    end
+    local function parasol(x, z, color)
+        block("Parasol pole", x, 3, z, 0.3, 6, 0.3, ivory)
+        local canopy = block("Striped parasol", x, 6, z, 0.5, 8, 8, color)
+        canopy.Shape = Enum.PartType.Cylinder
+        canopy.CFrame *= CFrame.Angles(0, 0, math.pi / 2)
+        for side = -1, 1, 2 do
+            block("Sun lounger", x + side * 2.7, 0.8, z + 1, 2, 0.5, 5, ivory)
+            local back = block("Lounger back", x + side * 2.7, 1.5, z - 1.7, 2, 0.4, 2.5, color)
+            back.CFrame *= CFrame.Angles(math.rad(-30), 0, 0)
+        end
+    end
+    block("Island sand", 0, -1.4, 0, 208, 2, 148, Color3.fromRGB(242, 219, 168), Enum.Material.Sand)
+    block("Surrounding lagoon", 0, -2.2, 0, 1600, 1, 1600, Color3.fromRGB(35, 132, 162))
+    block("Promenade", 0, 0.05, 48, 184, 0.25, 12, ivory)
+    block("Pool connection", 47, 0.05, 20, 20, 0.25, 8, ivory)
+    block("River connection", -47, 0.05, 20, 20, 0.25, 8, ivory)
+    -- Pool terraces and water are decorative in this showcase.
+    block("Pool terrace", 65, 0, -4, 43, 0.3, 62, ivory)
+    block("Lagoon pool", 65, 0.22, -4, 33, 0.35, 46, blue)
+    for _, x in { 47, 83 } do
+        block("Pool coping", x, 0.55, -4, 1, 0.6, 49, Color3.new(1, 1, 1))
+    end
+    local waves = {}
+    for i = 1, 7 do
+        local wave = block("Animated pool ripple", 65, 0.47, -24 + i * 5.5, 30, 0.08, 0.65, Color3.fromRGB(164, 239, 246))
+        wave.CanCollide = false
+        table.insert(waves, wave)
+    end
+    sign("LAGOON POOL", 65, 7, -31, 32)
+    for _, z in { -20, -4, 12 } do
+        parasol(91, z, Color3.fromRGB(255, 141, 110))
+    end
+    -- Closed oval river, with moving rafts around the planted island.
+    block("River terrace", -66, 0, -5, 52, 0.3, 76, ivory)
+    local riverX, riverZ = 19, 30
+    for i = 1, 72 do
+        local a, b = (i - 1) * math.pi * 2 / 72, i * math.pi * 2 / 72
+        local p1 = Vector3.new(plot.originX - 66 + math.cos(a) * riverX, 0.3, -5 + math.sin(a) * riverZ)
+        local p2 = Vector3.new(plot.originX - 66 + math.cos(b) * riverX, 0.3, -5 + math.sin(b) * riverZ)
+        local segment = block("River water", 0, 0, 0, 7, 0.35, (p2 - p1).Magnitude + 0.4, blue)
+        segment.CFrame = CFrame.lookAt((p1 + p2) / 2, p2)
+    end
+    local island = block("River island", -66, 0.15, -5, 26, 0.5, 45, green, Enum.Material.Grass)
+    island.Shape = Enum.PartType.Block
+    for _, z in { -18, 0, 12 } do palm(-66, z, 11) end
+    sign("DRIFT RIVER", -66, 7, -43, 32)
+    local rafts = {}
+    for i = 1, 8 do
+        local raft = Instance.new("Model")
+        raft.Name = "River raft"
+        raft.Parent = root
+        for n = 1, 12 do
+            local a = n * math.pi / 6
+            local segment = block("Float ring", math.cos(a) * 1.3, 0.9, math.sin(a) * 1.3,
+                0.9, 0.7, 0.9, i % 2 == 0 and Color3.fromRGB(255, 199, 68) or Color3.fromRGB(255, 124, 139))
+            segment.CanCollide = false
+            segment.Parent = raft
+        end
+        local head = block("Relaxing guest", 0, 1.5, 0, 1, 1, 1, Color3.fromRGB(213, 160, 113))
+        head.Shape = Enum.PartType.Ball
+        head.CanCollide = false
+        head.Parent = raft
+        raft.WorldPivot = CFrame.new(plot.originX, 0, 0)
+        table.insert(rafts, raft)
+    end
+    for _, x in { -96, -40, 40, 99 } do
+        for _, z in { -56, 37, 61 } do palm(x, z, 10 + (z % 5)) end
+    end
+    for _, x in { -25, -12, 12, 25 } do
+        parasol(x, 59, x < 0 and teal or Color3.fromRGB(255, 137, 102))
+    end
+    for _, x in { -12, 12 } do
+        block("Arrival arch post", x, 6, 42, 1.3, 12, 1.3, teal)
+    end
+    sign("WATAPAK  •  LAGOON COVE", 0, 12, 42, 28)
+    -- Fountain plaza behind the slide towers.
+    block("Fountain basin", 0, 0.15, -52, 58, 0.4, 14, ivory)
+    block("Fountain water", 0, 0.4, -52, 55, 0.3, 11, blue)
+    local jets = {}
+    for i = 1, 9 do
+        local jet = block("Fountain jet", -25 + i * 5, 4, -52, 0.45, 8, 0.45, Color3.fromRGB(165, 244, 255), Enum.Material.Neon)
+        jet.CanCollide = false
+        table.insert(jets, jet)
+    end
+    local lighting = game:GetService("Lighting")
+    lighting.ClockTime = 14.5
+    lighting.Brightness = 2.5
+    lighting.Ambient = Color3.fromRGB(128, 147, 159)
+    lighting.OutdoorAmbient = Color3.fromRGB(166, 181, 192)
+    lighting.GlobalShadows = true
+    local elapsed = 0
+    local connection
+    connection = RunService.Heartbeat:Connect(function(dt)
+        if not root.Parent then connection:Disconnect(); return end
+        elapsed += dt
+        for i, raft in rafts do
+            local angle = elapsed * 0.12 + i * math.pi / 4
+            raft:PivotTo(CFrame.new(plot.originX - 66 + math.cos(angle) * riverX, 0, -5 + math.sin(angle) * riverZ)
+                * CFrame.Angles(0, -angle, 0))
+        end
+        for i, wave in waves do
+            wave.Position = Vector3.new(plot.originX + 65, 0.48, -26 + (i * 6 + elapsed * 2) % 44)
+            wave.Transparency = 0.55 + 0.2 * math.sin(elapsed + i)
+        end
+        for i, jet in jets do
+            local height = 4 + 7 * (0.5 + 0.5 * math.sin(elapsed * 1.5 + i * 0.7))
+            jet.Size = Vector3.new(0.45, height, 0.45)
+            jet.Position = Vector3.new(plot.originX - 25 + i * 5, height / 2 + 0.5, -52)
+        end
+    end)
+end
+return Scenery
+]]></string>
+      </Properties>
+    </Item>
+  </Item>
+  <Item class="StarterPlayer" referent="10">
+    <Properties>
+      <string name="Name">StarterPlayer</string>
+    </Properties>
+    <Item class="StarterPlayerScripts" referent="11">
+      <Properties>
+        <string name="Name">StarterPlayerScripts</string>
+      </Properties>
+      <Item class="LocalScript" referent="12">
+        <Properties>
+          <string name="Name">Park</string>
+          <string name="Source"><![CDATA[local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+while not camera do
+    workspace:GetPropertyChangedSignal("CurrentCamera"):Wait()
+    camera = workspace.CurrentCamera
+end
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local Grid = require(ReplicatedStorage.Shared:WaitForChild("Grid"))
+local BuildCamera = require(ReplicatedStorage.Shared:WaitForChild("BuildCamera"))
+local SlideTrack = require(ReplicatedStorage.Shared:WaitForChild("SlideTrack"))
+local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
+local actions = remotes:WaitForChild("Actions")
+local updates = remotes:WaitForChild("Updates")
+local rideCamera = remotes:WaitForChild("RideCamera")
+
+local navy = Color3.fromRGB(15, 36, 52)
+local panelColor = Color3.fromRGB(24, 57, 73)
+local aqua = Color3.fromRGB(42, 214, 226)
+local pale = Color3.fromRGB(222, 250, 249)
+local gold = Color3.fromRGB(255, 207, 101)
+local dim = Color3.fromRGB(151, 186, 194)
+
+local showcaseMode = workspace:GetAttribute("ShowcaseMode") == true
+local showcaseTour = showcaseMode
+local tourAngle = 0
+local buildMode = true
+local currentTool = "Entrance"
+local selectedColor = 1
+local slideDraft = {}
+local slideDetails = {}
+local selectedSlideId = nil
+local draggingSlidePoint = nil
+local selectedDraftPoint = nil
+local originX = nil
+local parkOpen = false
+local hasEntrance = false
+local mobileLayout = false
+local menuOpen = true
+local catalogOpen = false
+local helpOpen = false
+local firstLayout = true
+local draggingMap = false
+local strokeCells = nil
+local strokeKeys = nil
+local rideActive = false
+local rideDirection = Vector3.new(0, 0, -1)
+local viewX, viewZ, viewZoom = BuildCamera.reset()
+local placeButtons = {}
+local colorButtons = {}
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "WataPakHUD"
+gui.IgnoreGuiInset = true
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local function rounded(element, radius)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, radius or 12)
+    corner.Parent = element
+end
+
+local function makeFrame(parent, name, size, position, color)
+    local frame = Instance.new("Frame")
+    frame.Name = name
+    frame.Size = size
+    frame.Position = position
+    frame.BackgroundColor3 = color
+    frame.BorderSizePixel = 0
+    frame.Parent = parent
+    rounded(frame)
+    return frame
+end
+
+local function makeLabel(parent, name, text, size, position, fontSize, color)
+    local item = Instance.new("TextLabel")
+    item.Name = name
+    item.Size = size
+    item.Position = position
+    item.BackgroundTransparency = 1
+    item.BorderSizePixel = 0
+    item.Font = Enum.Font.Gotham
+    item.TextSize = fontSize
+    item.TextColor3 = color or pale
+    item.Text = text
+    item.TextXAlignment = Enum.TextXAlignment.Left
+    item.TextWrapped = true
+    item.Parent = parent
+    return item
+end
+
+local function makeButton(parent, name, text, size, position, background)
+    local button = Instance.new("TextButton")
+    button.Name = name
+    button.Size = size
+    button.Position = position
+    button.BackgroundColor3 = background or panelColor
+    button.BorderSizePixel = 0
+    button.AutoButtonColor = true
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 15
+    button.TextColor3 = pale
+    button.Text = text
+    button.TextWrapped = true
+    button.Parent = parent
+    rounded(button, 9)
+    return button
+end
+
+local top = makeFrame(gui, "Top bar", UDim2.new(1, -24, 0, 78), UDim2.fromOffset(12, 12), navy)
+local title = makeLabel(top, "Title", "WATAPAK", UDim2.fromOffset(175, 32), UDim2.fromOffset(18, 9), 25, aqua)
+title.Font = Enum.Font.GothamBlack
+local subtitle = makeLabel(top, "Subtitle", "Design a park worth visiting", UDim2.fromOffset(290, 20), UDim2.fromOffset(19, 42), 12, dim)
+local cashLabel = makeLabel(top, "Cash", "$650", UDim2.fromOffset(130, 29), UDim2.new(1, -333, 0, 14), 20, gold)
+cashLabel.TextXAlignment = Enum.TextXAlignment.Right
+cashLabel.Font = Enum.Font.GothamBold
+local riderLabel = makeLabel(top, "Riders", "0 riders", UDim2.fromOffset(130, 20), UDim2.new(1, -333, 0, 43), 13, pale)
+riderLabel.TextXAlignment = Enum.TextXAlignment.Right
+local saveLabel = makeLabel(top, "Save", "", UDim2.fromOffset(160, 18), UDim2.new(1, -503, 0, 46), 11, gold)
+saveLabel.TextXAlignment = Enum.TextXAlignment.Right
+local viewButton = makeButton(top, "Mode", "EXPLORE", UDim2.fromOffset(112, 45), UDim2.new(1, -134, 0, 16), aqua)
+viewButton.TextColor3 = navy
+local toolsToggle = makeButton(gui, "Tools toggle", "TOOLS", UDim2.fromOffset(98, 38), UDim2.fromOffset(10, 87), navy)
+local catalogToggle = makeButton(gui, "Catalog toggle", "FUTURE", UDim2.fromOffset(98, 38), UDim2.new(1, -108, 0, 87), navy)
+toolsToggle.Visible = false
+catalogToggle.Visible = false
+
+local left = makeFrame(gui, "Build menu", UDim2.fromOffset(222, 410), UDim2.fromOffset(12, 102), navy)
+makeLabel(left, "Heading", "BUILD YOUR PARK", UDim2.fromOffset(196, 30), UDim2.fromOffset(14, 11), 15, aqua).Font = Enum.Font.GothamBold
+local buildList = Instance.new("ScrollingFrame")
+buildList.Name = "Tools"
+buildList.Size = UDim2.new(1, -20, 1, -58)
+buildList.Position = UDim2.fromOffset(10, 48)
+buildList.BackgroundTransparency = 1
+buildList.BorderSizePixel = 0
+buildList.ScrollBarThickness = 4
+buildList.CanvasSize = UDim2.fromOffset(0, 490)
+buildList.Parent = left
+
+local tools = {
+    { "Entrance", "Entrance  ·  FREE" },
+    { "Path", "Path  ·  $5" },
+    { "Queue", "Queue  ·  $8" },
+    { "Slide", "Custom slide  ·  $180+" },
+    { "EditSlide", "Edit existing slide" },
+    { "Snack", "Snack bar  ·  $80" },
+    { "Palm", "Palm tree  ·  $20" },
+    { "Recolor", "Recolor slide" },
+    { "Erase", "Erase / refund" },
+}
+
+for index, item in tools do
+    local button = makeButton(buildList, item[1], item[2], UDim2.new(1, -8, 0, 42),
+        UDim2.fromOffset(3, (index - 1) * 48), panelColor)
+    button.TextXAlignment = Enum.TextXAlignment.Left
+    button.TextSize = 14
+    placeButtons[item[1]] = button
+end
+
+local right = makeFrame(gui, "Slide Lab", UDim2.fromOffset(214, 282), UDim2.new(1, -226, 0, 102), navy)
+makeLabel(right, "Heading", "SLIDE LAB", UDim2.fromOffset(185, 27), UDim2.fromOffset(14, 10), 15, aqua).Font = Enum.Font.GothamBold
+local draftLabel = makeLabel(right, "Draft", "Select Custom slide, then tap 3–7 points on your plot.",
+    UDim2.new(1, -26, 0, 60), UDim2.fromOffset(14, 40), 13, pale)
+makeLabel(right, "Color heading", "SLIDE COLOR", UDim2.fromOffset(185, 20), UDim2.fromOffset(14, 105), 12, dim)
+
+for index, entry in Config.Palette do
+    local swatch = makeButton(right, "Color " .. index, "", UDim2.fromOffset(30, 30),
+        UDim2.fromOffset(14 + (index - 1) * 38, 130), entry.color)
+    colorButtons[index] = swatch
+end
+
+local finishButton = makeButton(right, "Finish slide", "BUILD SLIDE", UDim2.new(1, -28, 0, 42),
+    UDim2.fromOffset(14, 174), aqua)
+finishButton.TextColor3 = navy
+local undoButton = makeButton(right, "Undo point", "UNDO LAST POINT", UDim2.new(1, -28, 0, 40),
+    UDim2.fromOffset(14, 226), panelColor)
+
+local pointLabel = makeLabel(right, "Selected point", "Place a slide point first.",
+    UDim2.new(1, -28, 0, 44), UDim2.fromOffset(14, 274), 12, pale)
+local previousPointButton = makeButton(right, "Previous point", "◀ POINT", UDim2.new(0.5, -18, 0, 30),
+    UDim2.fromOffset(14, 322), panelColor)
+local nextPointButton = makeButton(right, "Next point", "POINT ▶", UDim2.new(0.5, -18, 0, 30),
+    UDim2.new(0.5, 4, 0, 322), panelColor)
+local raiseButton = makeButton(right, "Raise point", "RAISE +1 BLOCK", UDim2.new(1, -28, 0, 34),
+    UDim2.fromOffset(14, 358), aqua)
+local lowerButton = makeButton(right, "Lower point", "LOWER −1 BLOCK", UDim2.new(1, -28, 0, 34),
+    UDim2.fromOffset(14, 398), panelColor)
+raiseButton.TextColor3 = navy
+previousPointButton.TextSize = 11
+nextPointButton.TextSize = 11
+raiseButton.TextSize = 12
+lowerButton.TextSize = 12
+
+local future = makeFrame(gui, "Future attractions", UDim2.fromOffset(214, 176), UDim2.new(1, -226, 0, 394), navy)
+makeLabel(future, "Heading", "THE NEXT BIG THINGS", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
+makeLabel(future, "Content", "🔒  Wave pool\n🔒  Lazy river\n🔒  Water show\n\nComing after the slide builder.",
+    UDim2.new(1, -28, 1, -44), UDim2.fromOffset(14, 42), 14, dim)
+
+local bottom = makeFrame(gui, "Status bar", UDim2.new(1, -24, 0, 76), UDim2.new(0, 12, 1, -88), navy)
+local statusLabel = makeLabel(bottom, "Status", "Loading your park…", UDim2.new(1, -230, 0, 28),
+    UDim2.fromOffset(16, 10), 15, pale)
+local hintLabel = makeLabel(bottom, "Hint", "Build an entrance, shape a slide, and connect it with a path and queue.",
+    UDim2.new(1, -230, 0, 24), UDim2.fromOffset(16, 42), 12, dim)
+local openButton = makeButton(bottom, "Open gates", "OPEN GATES", UDim2.fromOffset(188, 48),
+    UDim2.new(1, -204, 0, 14), gold)
+openButton.TextColor3 = navy
+local testRideButton = makeButton(bottom, "Test ride", "TEST RIDE", UDim2.fromOffset(132, 48),
+    UDim2.new(1, -346, 0, 14), aqua)
+testRideButton.TextColor3 = navy
+testRideButton.Visible = false
+
+local toast = makeLabel(gui, "Toast", "", UDim2.fromOffset(340, 32), UDim2.new(0.5, -170, 0, 98), 16, gold)
+toast.TextXAlignment = Enum.TextXAlignment.Center
+toast.Font = Enum.Font.GothamBold
+
+local cameraBar = makeFrame(gui, "Camera controls", UDim2.fromOffset(354, 78), UDim2.new(0.5, -177, 0, 102), navy)
+local zoomOutButton = makeButton(cameraBar, "Zoom out", "−", UDim2.fromOffset(40, 30), UDim2.fromOffset(10, 7), panelColor)
+local zoomInButton = makeButton(cameraBar, "Zoom in", "+", UDim2.fromOffset(40, 30), UDim2.fromOffset(56, 7), panelColor)
+local centerButton = makeButton(cameraBar, "Center view", "CENTER", UDim2.fromOffset(100, 30), UDim2.fromOffset(102, 7), panelColor)
+local helpButton = makeButton(cameraBar, "Controls help", "HELP", UDim2.fromOffset(136, 30), UDim2.fromOffset(208, 7), aqua)
+helpButton.TextColor3 = navy
+makeLabel(cameraBar, "Pan label", "PAN", UDim2.fromOffset(60, 29), UDim2.fromOffset(12, 46), 12, dim)
+local panLeftButton = makeButton(cameraBar, "Pan left", "◀", UDim2.fromOffset(40, 30), UDim2.fromOffset(80, 43), panelColor)
+local panUpButton = makeButton(cameraBar, "Pan up", "▲", UDim2.fromOffset(40, 30), UDim2.fromOffset(126, 43), panelColor)
+local panDownButton = makeButton(cameraBar, "Pan down", "▼", UDim2.fromOffset(40, 30), UDim2.fromOffset(172, 43), panelColor)
+local panRightButton = makeButton(cameraBar, "Pan right", "▶", UDim2.fromOffset(40, 30), UDim2.fromOffset(218, 43), panelColor)
+
+local helpPanel = makeFrame(gui, "How to move", UDim2.fromOffset(354, 126), UDim2.new(0.5, -177, 0, 188), navy)
+makeLabel(helpPanel, "Controls", "VIEW  Right-drag / arrows move the camera. Scroll / + / − zoom. CENTER resets.\n\nBUILD  Click sand to place. Drag to paint paths. X = left/right, Z = forward/back on the ground.\n\nSLIDES  Drag numbered ground points for X/Z. Select a point, then RAISE / LOWER for Y (height). One block = 4 studs. The last point stays at the pool.\n\nEXPLORE  WASD walks. TEST RIDE follows your slide.",
+    UDim2.new(1, -24, 1, -18), UDim2.fromOffset(12, 9), 12, pale)
+
+local tourTitle = makeFrame(gui, "Showcase title", UDim2.new(1, -40, 0, 74), UDim2.fromOffset(20, 62), navy)
+makeLabel(tourTitle, "Name", "LAGOON COVE", UDim2.new(1, -28, 0, 32), UDim2.fromOffset(14, 8), 24, aqua).Font = Enum.Font.GothamBlack
+local tourStats = makeLabel(tourTitle, "Live stats", "WATAPAK · 3 slides · gates open", UDim2.new(1, -28, 0, 22), UDim2.fromOffset(14, 43), 13, pale)
+local tourControls = makeFrame(gui, "Showcase controls", UDim2.new(1, -40, 0, 86), UDim2.new(0, 20, 1, -106), navy)
+makeLabel(tourControls, "Caption", "Ride the slides. Explore the park. Make it your own.", UDim2.new(1, -24, 0, 25), UDim2.fromOffset(12, 5), 12, dim)
+local tourRideButton = makeButton(tourControls, "Ride showcase", "RIDE A SLIDE", UDim2.new(0.333, -16, 0, 40), UDim2.fromOffset(12, 35), aqua)
+tourRideButton.TextColor3 = navy
+local tourExploreButton = makeButton(tourControls, "Explore showcase", "WALK AROUND", UDim2.new(0.333, -16, 0, 40), UDim2.new(0.333, 6, 0, 35), panelColor)
+local tourEditButton = makeButton(tourControls, "Edit showcase", "EDIT PARK", UDim2.new(0.333, -16, 0, 40), UDim2.new(0.666, 0, 0, 35), panelColor)
+local returnTourButton = makeButton(gui, "Return to tour", "PARK TOUR", UDim2.fromOffset(130, 35), UDim2.new(0.5, -65, 1, -132), navy)
+returnTourButton.Visible = false
+tourTitle.Visible = showcaseTour
+tourControls.Visible = showcaseTour
+
+local ghost = Instance.new("Part")
+ghost.Name = "Placement preview"
+ghost.Size = Vector3.new(3.9, 0.3, 3.9)
+ghost.Anchored = true
+ghost.CanCollide = false
+ghost.CanTouch = false
+ghost.CanQuery = false
+ghost.Transparency = 0.46
+ghost.Material = Enum.Material.Neon
+ghost.Parent = workspace
+
+local draftFolder = Instance.new("Folder")
+draftFolder.Name = "Local slide draft"
+draftFolder.Parent = workspace
+
+local strokeFolder = Instance.new("Folder")
+strokeFolder.Name = "Local path drag"
+strokeFolder.Parent = workspace
+
+local function clearStroke()
+    strokeCells = nil
+    strokeKeys = nil
+    strokeFolder:ClearAllChildren()
+end
+
+local function note(words)
+    toast.Text = words or ""
+    if words and words ~= "" then
+        task.delay(3.2, function()
+            if toast.Text == words then
+                toast.Text = ""
+            end
+        end)
+    end
+end
+
+local function refreshSelections()
+    for tool, button in placeButtons do
+        button.BackgroundColor3 = tool == currentTool and aqua or panelColor
+        button.TextColor3 = tool == currentTool and navy or pale
+    end
+    for index, button in colorButtons do
+        button.Text = index == selectedColor and "✓" or ""
+        button.TextColor3 = navy
+    end
+    local node = selectedDraftPoint and slideDraft[selectedDraftPoint]
+    local isFinish = node and #slideDraft > 1 and selectedDraftPoint == #slideDraft
+    if node then
+        local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config)
+        local height = samples[(selectedDraftPoint - 1) * Config.SlideCurveSteps + 1].height
+        pointLabel.Text = "Point " .. selectedDraftPoint .. " / " .. #slideDraft
+            .. " · X " .. node.x .. " · Z " .. node.z .. "\n"
+            .. (isFinish and "Finish pool · fixed at ground" or string.format("Y %.1f studs · 1 block = 4 studs", height))
+        raiseButton.Active = not isFinish and height < 48
+        lowerButton.Active = not isFinish and height > 2
+    else
+        pointLabel.Text = "Place a slide point first.\nX / Z = ground · Y = height"
+        raiseButton.Active = false
+        lowerButton.Active = false
+    end
+    for _, button in { raiseButton, lowerButton } do
+        button.AutoButtonColor = button.Active
+        button.BackgroundTransparency = button.Active and 0 or 0.65
+        button.TextTransparency = button.Active and 0 or 0.5
+    end
+    finishButton.Text = selectedSlideId and "SAVE SLIDE" or "BUILD SLIDE"
+    if #slideDraft == 0 then
+        draftLabel.Text = "Place 3–7 points, or select Edit existing slide."
+    else
+        local _, length = SlideTrack.sample(slideDraft, Config.CellSize,
+            Config.SlideCurveSteps, Config)
+        local heading = selectedSlideId and "Editing slide #" .. selectedSlideId or "New slide"
+        local price = Config.SlidePrice(#slideDraft)
+        local costText = "$" .. price
+        if selectedSlideId then
+            for _, slide in slideDetails do
+                if slide.id == selectedSlideId then
+                    local difference = price - Config.SlidePrice(#slide.points)
+                    costText = difference > 0 and "+$" .. difference
+                        or difference < 0 and "$" .. -difference .. " back"
+                        or "no extra cost"
+                    break
+                end
+            end
+        end
+        draftLabel.Text = heading .. " · " .. #slideDraft .. " points\n"
+            .. math.floor(length + 0.5) .. " studs · " .. costText
+            .. (mobileLayout and "" or "\nDrag points across ground. Raise / Lower changes height.")
+    end
+end
+
+local function refreshHint()
+    if not buildMode then
+        hintLabel.Text = "Explore: WASD to walk, mouse to look. Click BUILD to return to your blueprint."
+    elseif not hasEntrance then
+        hintLabel.Text = currentTool == "Entrance"
+            and "Click anywhere on the sand to choose where your entrance goes along the boardwalk."
+            or "Click PLACE ENTRANCE to start, or select Entrance to choose its location."
+    elseif currentTool == "Slide" then
+        hintLabel.Text = selectedSlideId and "Select a point. Drag for X/Z; RAISE / LOWER for height. Then SAVE SLIDE."
+            or "Place 3–7 points. Select a point, then RAISE / LOWER to change its height."
+    elseif currentTool == "EditSlide" then
+        hintLabel.Text = "Click a built slide to edit its route and color."
+    elseif currentTool == "Recolor" then
+        hintLabel.Text = "Pick a color, then tap any part of an existing slide."
+    elseif currentTool == "Erase" then
+        hintLabel.Text = "Tap a tile or slide to remove it. Half its cost is refunded."
+    elseif currentTool == "Entrance" then
+        hintLabel.Text = "Entrance built. Use Erase if you want to move it."
+    elseif currentTool == "Path" or currentTool == "Queue" then
+        hintLabel.Text = "Click or drag across tiles to paint " .. string.lower(currentTool) .. "."
+    else
+        hintLabel.Text = "Tap a space on your plot to place " .. string.lower(currentTool) .. "."
+    end
+end
+
+local function refreshDraftVisuals()
+    draftFolder:ClearAllChildren()
+    if not originX then
+        refreshSelections()
+        return
+    end
+    local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config)
+    for index = 2, #samples do
+        local before, after = samples[index - 1], samples[index]
+        local a = Vector3.new(originX + before.x * Config.CellSize, before.height,
+            before.z * Config.CellSize)
+        local b = Vector3.new(originX + after.x * Config.CellSize, after.height,
+            after.z * Config.CellSize)
+        local connector = Instance.new("Part")
+        connector.Name = "Curved slide preview"
+        connector.Size = Vector3.new(1.1, 0.35, (b - a).Magnitude + 0.08)
+        connector.CFrame = CFrame.lookAt((a + b) / 2, b)
+        connector.Anchored = true
+        connector.CanCollide = false
+        connector.CanTouch = false
+        connector.CanQuery = false
+        connector.Transparency = 0.2
+        connector.Color = Config.Palette[selectedColor].color
+        connector.Material = Enum.Material.Neon
+        connector.Parent = draftFolder
+    end
+    for index, node in slideDraft do
+        local marker = Instance.new("Part")
+        marker.Name = "Slide point " .. index
+        marker.Shape = Enum.PartType.Ball
+        marker.Size = Vector3.new(2.8, 2.8, 2.8)
+        marker.Position = Vector3.new(originX + node.x * Config.CellSize, 1.6,
+            node.z * Config.CellSize)
+        marker.Anchored = true
+        marker.CanCollide = false
+        marker.CanTouch = false
+        marker.CanQuery = false
+        marker.Color = index == selectedDraftPoint and gold or Config.Palette[selectedColor].color
+        marker.Material = Enum.Material.Neon
+        marker.Parent = draftFolder
+        if index == selectedDraftPoint then
+            local height = samples[(index - 1) * Config.SlideCurveSteps + 1].height
+            local elevated = marker:Clone()
+            elevated.Name = "Selected point height"
+            elevated.Position = Vector3.new(marker.Position.X, height, marker.Position.Z)
+            elevated.Size = Vector3.new(1.6, 1.6, 1.6)
+            elevated.Parent = draftFolder
+            local guide = marker:Clone()
+            guide.Name = "Height guide"
+            guide.Shape = Enum.PartType.Block
+            guide.Size = Vector3.new(0.18, math.max(0.1, height - 1.6), 0.18)
+            guide.Position = Vector3.new(marker.Position.X, (height + 1.6) / 2, marker.Position.Z)
+            guide.Transparency = 0.35
+            guide.Parent = draftFolder
+        end
+        local tag = Instance.new("BillboardGui")
+        tag.Name = "Point number"
+        tag.Size = UDim2.fromOffset(26, 26)
+        tag.AlwaysOnTop = true
+        tag.Parent = marker
+        local number = Instance.new("TextLabel")
+        number.Size = UDim2.fromScale(1, 1)
+        number.BackgroundTransparency = 1
+        number.Font = Enum.Font.GothamBold
+        number.TextSize = 20
+        number.TextColor3 = navy
+        number.Text = tostring(index)
+        number.Parent = tag
+    end
+    refreshSelections()
+end
+
+local function selectDraftPoint(index)
+    selectedDraftPoint = #slideDraft > 0 and ((index - 1) % #slideDraft + 1) or nil
+    refreshDraftVisuals()
+end
+
+previousPointButton.MouseButton1Click:Connect(function()
+    selectDraftPoint((selectedDraftPoint or 2) - 1)
+end)
+nextPointButton.MouseButton1Click:Connect(function()
+    selectDraftPoint((selectedDraftPoint or 0) + 1)
+end)
+local function adjustSelectedHeight(direction)
+    if selectedDraftPoint and SlideTrack.adjustHeight(slideDraft, selectedDraftPoint,
+        direction, Config.CellSize, Config.SlideCurveSteps, Config) then
+        refreshDraftVisuals()
+    end
+end
+raiseButton.MouseButton1Click:Connect(function() adjustSelectedHeight(1) end)
+lowerButton.MouseButton1Click:Connect(function() adjustSelectedHeight(-1) end)
+
+local function refreshPanels()
+    game:GetService("ProximityPromptService").Enabled = not showcaseTour and not buildMode and not rideActive
+    tourTitle.Visible = showcaseTour
+    tourControls.Visible = showcaseTour
+    returnTourButton.Visible = showcaseMode and not showcaseTour and not rideActive
+    top.Visible = not showcaseTour
+    bottom.Visible = not showcaseTour
+    if showcaseTour or not buildMode then
+        left.Visible = false
+        right.Visible = false
+        future.Visible = false
+        toolsToggle.Visible = false
+        catalogToggle.Visible = false
+        cameraBar.Visible = false
+        helpPanel.Visible = false
+        return
+    end
+    toolsToggle.Visible = true
+    catalogToggle.Visible = true
+    cameraBar.Visible = true
+    helpPanel.Visible = helpOpen
+    if mobileLayout then
+        left.Visible = menuOpen and not helpOpen
+        right.Visible = not helpOpen and not menuOpen and not catalogOpen
+            and (currentTool == "Slide" or currentTool == "Recolor")
+        future.Visible = catalogOpen and not helpOpen
+    else
+        left.Visible = menuOpen
+        right.Visible = not catalogOpen and (currentTool == "Slide" or currentTool == "Recolor")
+        future.Visible = catalogOpen
+    end
+end
+
+local function setHelpOpen(value)
+    helpOpen = value
+    helpButton.Text = value and "HIDE HELP" or "HELP"
+    refreshPanels()
+end
+
+local function applyLayout()
+    local compact = camera.ViewportSize.X < 800
+    mobileLayout = compact
+    if firstLayout then
+        menuOpen = not compact
+        firstLayout = false
+    end
+    if compact then
+        toolsToggle.Position = UDim2.fromOffset(10, 92)
+        catalogToggle.Position = UDim2.new(1, -108, 0, 92)
+        cameraBar.Size = UDim2.new(1, -20, 0, 78)
+        cameraBar.Position = UDim2.fromOffset(10, 136)
+        centerButton.Size = UDim2.fromOffset(90, 30)
+        helpButton.Position = UDim2.fromOffset(198, 7)
+        helpButton.Size = UDim2.fromOffset(102, 30)
+        helpPanel.Size = UDim2.new(1, -20, 0, 230)
+        helpPanel.Position = UDim2.fromOffset(10, 222)
+        title.TextSize = 20
+        subtitle.Visible = false
+        cashLabel.Position = UDim2.fromOffset(142, 17)
+        cashLabel.Size = UDim2.fromOffset(90, 29)
+        cashLabel.TextSize = 17
+        riderLabel.Visible = false
+        saveLabel.Visible = false
+        viewButton.Position = UDim2.new(1, -102, 0, 16)
+        viewButton.Size = UDim2.fromOffset(90, 42)
+        viewButton.TextSize = 12
+        left.Size = UDim2.new(1, -20, 0, 302)
+        left.Position = UDim2.fromOffset(10, 222)
+        right.Size = UDim2.new(1, -20, 0, 214)
+        right.Position = UDim2.new(0, 10, 1, -348)
+        draftLabel.Size = UDim2.new(1, -155, 0, 41)
+        draftLabel.Position = UDim2.fromOffset(13, 27)
+        draftLabel.TextSize = 11
+        right:FindFirstChild("Color heading").Visible = false
+        for index, button in colorButtons do
+            button.Size = UDim2.fromOffset(26, 26)
+            button.Position = UDim2.fromOffset(13 + (index - 1) * 31, 77)
+        end
+        finishButton.Size = UDim2.fromOffset(122, 40)
+        finishButton.Position = UDim2.new(1, -134, 0, 58)
+        finishButton.TextSize = 12
+        undoButton.Size = UDim2.fromOffset(122, 34)
+        undoButton.Position = UDim2.new(1, -134, 0, 17)
+        undoButton.TextSize = 11
+        pointLabel.Position = UDim2.fromOffset(13, 109)
+        pointLabel.Size = UDim2.new(1, -26, 0, 40)
+        pointLabel.TextSize = 11
+        previousPointButton.Position = UDim2.fromOffset(13, 153)
+        previousPointButton.Size = UDim2.new(0.5, -18, 0, 24)
+        nextPointButton.Position = UDim2.new(0.5, 4, 0, 153)
+        nextPointButton.Size = UDim2.new(0.5, -18, 0, 24)
+        raiseButton.Position = UDim2.fromOffset(13, 181)
+        raiseButton.Size = UDim2.new(0.5, -18, 0, 28)
+        lowerButton.Position = UDim2.new(0.5, 4, 0, 181)
+        lowerButton.Size = UDim2.new(0.5, -18, 0, 28)
+        future.Size = UDim2.new(1, -20, 0, 176)
+        future.Position = UDim2.new(0, 10, 1, -318)
+        bottom.Size = UDim2.new(1, -20, 0, 116)
+        bottom.Position = UDim2.new(0, 10, 1, -124)
+        statusLabel.Size = UDim2.new(1, -32, 0, 34)
+        statusLabel.TextSize = 12
+        hintLabel.Size = UDim2.new(1, -32, 0, 24)
+        hintLabel.Position = UDim2.fromOffset(16, 37)
+        hintLabel.TextSize = 10
+        openButton.Size = UDim2.new(0.5, -20, 0, 42)
+        openButton.Position = UDim2.new(0.5, 4, 0, 67)
+        openButton.TextSize = 12
+        testRideButton.Size = UDim2.new(0.5, -20, 0, 42)
+        testRideButton.Position = UDim2.fromOffset(12, 67)
+        testRideButton.TextSize = 12
+        toast.Position = UDim2.new(0.5, -170, 0, 89)
+    else
+        toolsToggle.Position = UDim2.fromOffset(12, 102)
+        catalogToggle.Position = UDim2.new(1, -110, 0, 102)
+        cameraBar.Size = UDim2.fromOffset(354, 78)
+        cameraBar.Position = UDim2.new(0.5, -177, 0, 102)
+        centerButton.Size = UDim2.fromOffset(100, 30)
+        helpButton.Position = UDim2.fromOffset(208, 7)
+        helpButton.Size = UDim2.fromOffset(136, 30)
+        helpPanel.Size = UDim2.fromOffset(354, 240)
+        helpPanel.Position = UDim2.new(0.5, -177, 0, 188)
+        title.TextSize = 25
+        subtitle.Visible = true
+        cashLabel.Position = UDim2.new(1, -333, 0, 14)
+        cashLabel.Size = UDim2.fromOffset(130, 29)
+        cashLabel.TextSize = 20
+        riderLabel.Visible = true
+        saveLabel.Visible = true
+        viewButton.Position = UDim2.new(1, -134, 0, 16)
+        viewButton.Size = UDim2.fromOffset(112, 45)
+        viewButton.TextSize = 15
+        left.Size = UDim2.fromOffset(222, 360)
+        left.Position = UDim2.fromOffset(12, 148)
+        right.Size = UDim2.fromOffset(214, 442)
+        right.Position = UDim2.new(1, -226, 0, 148)
+        draftLabel.Size = UDim2.new(1, -26, 0, 60)
+        draftLabel.Position = UDim2.fromOffset(14, 40)
+        draftLabel.TextSize = 13
+        right:FindFirstChild("Color heading").Visible = true
+        for index, button in colorButtons do
+            button.Size = UDim2.fromOffset(30, 30)
+            button.Position = UDim2.fromOffset(14 + (index - 1) * 38, 130)
+        end
+        finishButton.Size = UDim2.new(1, -28, 0, 42)
+        finishButton.Position = UDim2.fromOffset(14, 174)
+        finishButton.TextSize = 15
+        undoButton.Size = UDim2.new(1, -28, 0, 40)
+        undoButton.Position = UDim2.fromOffset(14, 226)
+        undoButton.TextSize = 15
+        pointLabel.Position = UDim2.fromOffset(14, 274)
+        pointLabel.Size = UDim2.new(1, -28, 0, 44)
+        pointLabel.TextSize = 12
+        previousPointButton.Position = UDim2.fromOffset(14, 322)
+        previousPointButton.Size = UDim2.new(0.5, -18, 0, 30)
+        nextPointButton.Position = UDim2.new(0.5, 4, 0, 322)
+        nextPointButton.Size = UDim2.new(0.5, -18, 0, 30)
+        raiseButton.Position = UDim2.fromOffset(14, 358)
+        raiseButton.Size = UDim2.new(1, -28, 0, 34)
+        lowerButton.Position = UDim2.fromOffset(14, 398)
+        lowerButton.Size = UDim2.new(1, -28, 0, 34)
+        future.Size = UDim2.fromOffset(214, 176)
+        future.Position = UDim2.new(1, -226, 0, 148)
+        bottom.Size = UDim2.new(1, -24, 0, 76)
+        bottom.Position = UDim2.new(0, 12, 1, -88)
+        statusLabel.Size = UDim2.new(1, -370, 0, 28)
+        statusLabel.TextSize = 15
+        hintLabel.Size = UDim2.new(1, -370, 0, 24)
+        hintLabel.Position = UDim2.fromOffset(16, 42)
+        hintLabel.TextSize = 12
+        openButton.Size = UDim2.fromOffset(188, 48)
+        openButton.Position = UDim2.new(1, -204, 0, 14)
+        openButton.TextSize = 15
+        testRideButton.Size = UDim2.fromOffset(132, 48)
+        testRideButton.Position = UDim2.new(1, -346, 0, 14)
+        testRideButton.TextSize = 15
+        toast.Position = UDim2.new(0.5, -170, 0, 98)
+    end
+    refreshPanels()
+    refreshSelections()
+end
+
+local function setBuildMode(value)
+    if rideActive then
+        return
+    end
+    buildMode = value
+    draggingMap = false
+    draggingSlidePoint = nil
+    clearStroke()
+    refreshPanels()
+    ghost.Transparency = value and 0.46 or 1
+    draftFolder.Parent = value and not showcaseTour and workspace or nil
+    viewButton.Text = value and "EXPLORE" or "BUILD"
+    if not value then
+        hintLabel.Text = "Explore: WASD to walk, mouse to look. Click BUILD to return to your blueprint."
+        camera.CameraType = Enum.CameraType.Custom
+        if player.Character then
+            local humanoid = player.Character:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                camera.CameraSubject = humanoid
+            end
+        end
+    else
+        refreshHint()
+    end
+end
+
+tourEditButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    currentTool = "EditSlide"
+    menuOpen = false
+    setBuildMode(true)
+    refreshSelections()
+end)
+tourExploreButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    setBuildMode(false)
+end)
+tourRideButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    setBuildMode(false)
+    actions:FireServer({ type = "TestRide" })
+end)
+returnTourButton.MouseButton1Click:Connect(function()
+    if rideActive then return end
+    showcaseTour = true
+    setBuildMode(true)
+end)
+
+toolsToggle.MouseButton1Click:Connect(function()
+    if mobileLayout and helpOpen then
+        menuOpen = true
+        setHelpOpen(false)
+    else
+        menuOpen = not menuOpen
+    end
+    catalogOpen = false
+    refreshPanels()
+end)
+
+catalogToggle.MouseButton1Click:Connect(function()
+    catalogOpen = not catalogOpen
+    menuOpen = false
+    if mobileLayout then
+        setHelpOpen(false)
+    end
+    refreshPanels()
+end)
+
+helpButton.MouseButton1Click:Connect(function()
+    setHelpOpen(not helpOpen)
+end)
+
+zoomOutButton.MouseButton1Click:Connect(function()
+    viewZoom = BuildCamera.zoom(viewZoom, -1)
+end)
+zoomInButton.MouseButton1Click:Connect(function()
+    viewZoom = BuildCamera.zoom(viewZoom, 1)
+end)
+centerButton.MouseButton1Click:Connect(function()
+    viewX, viewZ, viewZoom = BuildCamera.reset()
+end)
+
+local function panView(deltaX, deltaY)
+    viewX, viewZ = BuildCamera.panPixels(viewX, viewZ, deltaX, deltaY, viewZoom,
+        camera.ViewportSize.Y, camera.FieldOfView, Config.MaxCell * Config.CellSize)
+end
+panLeftButton.MouseButton1Click:Connect(function() panView(110, 0) end)
+panUpButton.MouseButton1Click:Connect(function() panView(0, 110) end)
+panDownButton.MouseButton1Click:Connect(function() panView(0, -110) end)
+panRightButton.MouseButton1Click:Connect(function() panView(-110, 0) end)
+
+for tool, button in placeButtons do
+    button.MouseButton1Click:Connect(function()
+        if tool == "Slide" or tool == "EditSlide" then
+            selectedSlideId = nil
+            selectedDraftPoint = nil
+            table.clear(slideDraft)
+            refreshDraftVisuals()
+        end
+        currentTool = tool
+        refreshHint()
+        if mobileLayout then
+            menuOpen = false
+            catalogOpen = false
+        end
+        refreshPanels()
+        refreshSelections()
+    end)
+end
+
+for index, button in colorButtons do
+    button.MouseButton1Click:Connect(function()
+        selectedColor = index
+        refreshDraftVisuals()
+    end)
+end
+
+finishButton.MouseButton1Click:Connect(function()
+    if #slideDraft < Config.MinSlidePoints then
+        note("Add at least three slide points.")
+        return
+    end
+    if selectedSlideId then
+        actions:FireServer({ type = "UpdateSlide", slideId = selectedSlideId,
+            points = slideDraft, color = selectedColor })
+    else
+        actions:FireServer({ type = "AddSlide", points = slideDraft, color = selectedColor })
+    end
+end)
+
+undoButton.MouseButton1Click:Connect(function()
+    table.remove(slideDraft)
+    if #slideDraft > 1 then
+        slideDraft[#slideDraft].height = nil
+    end
+    selectedDraftPoint = #slideDraft > 0 and math.min(selectedDraftPoint or 1, #slideDraft) or nil
+    refreshDraftVisuals()
+end)
+
+viewButton.MouseButton1Click:Connect(function()
+    setBuildMode(not buildMode)
+end)
+
+openButton.MouseButton1Click:Connect(function()
+    if hasEntrance then
+        actions:FireServer({ type = "Open", value = not parkOpen })
+    else
+        actions:FireServer({ type = "QuickEntrance" })
+    end
+end)
+
+testRideButton.MouseButton1Click:Connect(function()
+    if rideActive then
+        return
+    end
+    setBuildMode(false)
+    actions:FireServer({ type = "TestRide" })
+end)
+
+local function cellAt(screenPosition)
+    if not originX then
+        return nil, nil
+    end
+    local ray = camera:ViewportPointToRay(screenPosition.X, screenPosition.Y)
+    if math.abs(ray.Direction.Y) < 0.0001 then
+        return nil, nil
+    end
+    local distance = (0.2 - ray.Origin.Y) / ray.Direction.Y
+    if distance <= 0 then
+        return nil, nil
+    end
+    local hit = ray.Origin + ray.Direction * distance
+    local x = math.floor((hit.X - originX) / Config.CellSize + 0.5)
+    local z = math.floor(hit.Z / Config.CellSize + 0.5)
+    if x < Config.MinCell or x > Config.MaxCell or z < Config.MinCell or z > Config.MaxCell then
+        return nil, nil
+    end
+    return x, z
+end
+
+local function addStrokeAt(screenPosition)
+    if not strokeCells then
+        return
+    end
+    local x, z = cellAt(screenPosition)
+    if not x then
+        return
+    end
+    local last = strokeCells[#strokeCells]
+    local segment = last and Grid.lineCells(last.x, last.z, x, z) or { { x = x, z = z } }
+    for index = last and 2 or 1, #segment do
+        if #strokeCells >= 128 then
+            return
+        end
+        local cell = segment[index]
+        table.insert(strokeCells, cell)
+        local key = Grid.key(cell.x, cell.z)
+        if not strokeKeys[key] then
+            strokeKeys[key] = true
+            local marker = Instance.new("Part")
+            marker.Name = "Drag preview"
+            marker.Size = Vector3.new(Config.CellSize - 0.2, 0.28, Config.CellSize - 0.2)
+            marker.Position = Vector3.new(originX + cell.x * Config.CellSize, 0.42,
+                cell.z * Config.CellSize)
+            marker.Anchored = true
+            marker.CanCollide = false
+            marker.CanTouch = false
+            marker.CanQuery = false
+            marker.Transparency = 0.42
+            marker.Material = Enum.Material.Neon
+            marker.Color = currentTool == "Path" and aqua or gold
+            marker.Parent = strokeFolder
+        end
+    end
+end
+
+local function finishStroke()
+    if not strokeCells then
+        return
+    end
+    local cells = strokeCells
+    clearStroke()
+    if #cells > 0 then
+        actions:FireServer({ type = "PlaceStroke", kind = currentTool, cells = cells })
+    end
+end
+
+local function slideIdAt(screenPosition)
+    local ray = camera:ViewportPointToRay(screenPosition.X, screenPosition.Y)
+    local parameters = RaycastParams.new()
+    parameters.FilterType = Enum.RaycastFilterType.Exclude
+    parameters.FilterDescendantsInstances = { ghost, draftFolder }
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 500, parameters)
+    local item = result and result.Instance
+    while item and item ~= workspace do
+        local id = item:GetAttribute("SlideId")
+        if id then
+            return id
+        end
+        item = item.Parent
+    end
+    return nil
+end
+
+local function draftPointAt(screenPosition)
+    if not originX or currentTool ~= "Slide" then
+        return nil
+    end
+    local nearest, nearestDistance = nil, 24
+    for index, node in slideDraft do
+        local projected, visible = camera:WorldToViewportPoint(Vector3.new(
+            originX + node.x * Config.CellSize, 1.6, node.z * Config.CellSize))
+        if visible then
+            local distance = (Vector2.new(projected.X, projected.Y) - screenPosition).Magnitude
+            if distance < nearestDistance then
+                nearest, nearestDistance = index, distance
+            end
+        end
+    end
+    return nearest
+end
+
+local function moveDraftPoint(screenPosition)
+    if not draggingSlidePoint then
+        return
+    end
+    local x, z = cellAt(screenPosition)
+    if x and SlideTrack.canMove(slideDraft, draggingSlidePoint, x, z, Config) then
+        local node = slideDraft[draggingSlidePoint]
+        if node.x ~= x or node.z ~= z then
+            node.x, node.z = x, z
+            refreshDraftVisuals()
+        end
+    end
+end
+
+local function selectSlide(id)
+    for _, slide in slideDetails do
+        if slide.id == id then
+            selectedSlideId = id
+            selectedColor = slide.color
+            slideDraft = {}
+            for _, node in slide.points do
+                table.insert(slideDraft, { x = node.x, z = node.z, height = node.height })
+            end
+            selectedDraftPoint = 1
+            currentTool = "Slide"
+            if mobileLayout then
+                menuOpen = false
+                catalogOpen = false
+                setHelpOpen(false)
+            end
+            refreshPanels()
+            refreshHint()
+            refreshDraftVisuals()
+            note("Slide selected. Drag its numbered points, then save.")
+            return
+        end
+    end
+    note("That slide is no longer available.")
+end
+
+local function placeAt(screenPosition)
+    if showcaseTour or not buildMode or not originX then
+        return
+    end
+    local x, z = cellAt(screenPosition)
+    if currentTool == "EditSlide" then
+        local id = slideIdAt(screenPosition)
+        if id then
+            selectSlide(id)
+        else
+            note("Click a built slide to edit it.")
+        end
+        return
+    end
+    if currentTool == "Recolor" or currentTool == "Erase" then
+        local id = slideIdAt(screenPosition)
+        if id then
+            actions:FireServer({
+                type = currentTool == "Recolor" and "Recolor" or "Erase",
+                slideId = id,
+                color = selectedColor,
+            })
+            return
+        end
+    end
+    if not x then
+        note("Tap a tile inside your park.")
+        return
+    end
+    x, z = Grid.placementCell(currentTool, x, z, Config)
+    if currentTool == "Slide" then
+        if #slideDraft >= Config.MaxSlidePoints then
+            note("Seven points is the limit. Build or undo.")
+            return
+        end
+        if #slideDraft > 0 then
+            local last = slideDraft[#slideDraft]
+            local spacing = math.sqrt((x - last.x) ^ 2 + (z - last.z) ^ 2)
+            if spacing < 2 or spacing > 8 then
+                note("Place each point 2–8 tiles from the previous one.")
+                return
+            end
+        end
+        for _, node in slideDraft do
+            if node.x == x and node.z == z then
+                note("That point is already in this slide.")
+                return
+            end
+        end
+        table.insert(slideDraft, { x = x, z = z })
+        selectedDraftPoint = selectedDraftPoint or 1
+        refreshDraftVisuals()
+    elseif currentTool == "Erase" then
+        actions:FireServer({ type = "Erase", x = x, z = z })
+    elseif currentTool == "Recolor" then
+        note("Tap an existing slide to recolor it.")
+    else
+        actions:FireServer({ type = "Place", kind = currentTool, x = x, z = z })
+    end
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if showcaseTour or not buildMode or processed then
+        return
+    end
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        draggingMap = true
+        return
+    end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+        return
+    end
+    local position = UserInputService:GetMouseLocation()
+    if currentTool == "Path" or currentTool == "Queue" then
+        strokeCells = {}
+        strokeKeys = {}
+        addStrokeAt(position)
+    elseif currentTool == "Slide" and draftPointAt(position) then
+        draggingSlidePoint = draftPointAt(position)
+        selectDraftPoint(draggingSlidePoint)
+    else
+        placeAt(position)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        draggingMap = false
+    elseif input.UserInputType == Enum.UserInputType.MouseButton1 and strokeCells then
+        addStrokeAt(UserInputService:GetMouseLocation())
+        finishStroke()
+    elseif input.UserInputType == Enum.UserInputType.MouseButton1 and draggingSlidePoint then
+        moveDraftPoint(UserInputService:GetMouseLocation())
+        draggingSlidePoint = nil
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input, processed)
+    if not buildMode then
+        return
+    end
+    if input.UserInputType == Enum.UserInputType.MouseMovement and draggingMap then
+        panView(input.Delta.X, input.Delta.Y)
+    elseif input.UserInputType == Enum.UserInputType.MouseMovement and draggingSlidePoint then
+        moveDraftPoint(UserInputService:GetMouseLocation())
+    elseif input.UserInputType == Enum.UserInputType.MouseMovement and strokeCells then
+        addStrokeAt(UserInputService:GetMouseLocation())
+    elseif input.UserInputType == Enum.UserInputType.MouseWheel and not processed then
+        viewZoom = BuildCamera.zoom(viewZoom, input.Position.Z)
+    end
+end)
+
+UserInputService.TouchTapInWorld:Connect(function(position, processed)
+    if not processed and buildMode then
+        local index = draftPointAt(position)
+        if index then
+            selectDraftPoint(index)
+        else
+            placeAt(position)
+        end
+    end
+end)
+
+updates.OnClientEvent:Connect(function(state)
+    if type(state) ~= "table" then
+        return
+    end
+    cashLabel.Text = "$" .. tostring(state.cash or 0)
+    riderLabel.Text = tostring(state.riders or 0) .. " riders"
+    tourStats.Text = "WATAPAK · " .. tostring(state.slides or 0) .. " slides · " .. tostring(state.riders or 0) .. " rides completed · gates " .. (state.open and "open" or "closed")
+    parkOpen = state.open == true
+    hasEntrance = state.hasEntrance == true
+    slideDetails = state.slideDetails or {}
+    refreshSelections()
+    testRideButton.Visible = (state.slides or 0) > 0
+    if hasEntrance and currentTool == "Entrance" then
+        currentTool = "Path"
+        refreshSelections()
+    end
+    openButton.Text = not hasEntrance and "PLACE ENTRANCE" or parkOpen and "CLOSE GATES" or "OPEN GATES"
+    openButton.BackgroundColor3 = (parkOpen or not hasEntrance) and aqua or gold
+    refreshHint()
+    statusLabel.Text = state.status or "Build your park."
+    if state.message then
+        note(state.message)
+    end
+    if state.clearDraft then
+        table.clear(slideDraft)
+        selectedSlideId = nil
+        selectedDraftPoint = nil
+        refreshDraftVisuals()
+    end
+end)
+
+rideCamera.OnClientEvent:Connect(function(action, direction)
+    if action == "Start" then
+        setBuildMode(false)
+        rideActive = true
+        refreshPanels()
+        rideDirection = direction
+        camera.CameraType = Enum.CameraType.Scriptable
+        hintLabel.Text = "Test ride: the camera follows every turn. You can build again when it ends."
+    elseif action == "Segment" and rideActive then
+        rideDirection = direction
+    elseif action == "Stop" then
+        rideActive = false
+        camera.CameraType = Enum.CameraType.Custom
+        local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            camera.CameraSubject = humanoid
+        end
+        if showcaseMode then
+            showcaseTour = true
+            setBuildMode(true)
+        end
+        refreshPanels()
+        refreshHint()
+    end
+end)
+
+local function syncOrigin()
+    if player:GetAttribute("ParkReady") then
+        originX = player:GetAttribute("PlotOriginX")
+        actions:FireServer({ type = "RequestState" })
+    end
+end
+player:GetAttributeChangedSignal("ParkReady"):Connect(syncOrigin)
+local function syncSaveAvailability()
+    saveLabel.Text = showcaseMode and "SHOWCASE · session only" or player:GetAttribute("SaveAvailable") == false and "SESSION ONLY · not saved" or ""
+end
+player:GetAttributeChangedSignal("SaveAvailable"):Connect(syncSaveAvailability)
+syncSaveAvailability()
+syncOrigin()
+refreshSelections()
+refreshHint()
+setBuildMode(true)
+applyLayout()
+camera:GetPropertyChangedSignal("ViewportSize"):Connect(applyLayout)
+
+RunService.RenderStepped:Connect(function(deltaTime)
+    if rideActive then
+        local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        if root then
+            camera.CameraType = Enum.CameraType.Scriptable
+            local flat = Vector3.new(rideDirection.X, 0, rideDirection.Z)
+            if flat.Magnitude < 0.001 then
+                flat = Vector3.new(0, 0, -1)
+            end
+            flat = flat.Unit
+            local focus = root.Position + Vector3.new(0, 1.5, 0)
+            local desired = CFrame.lookAt(focus - flat * 11 + Vector3.new(0, 5, 0),
+                focus + flat * 5)
+            camera.CFrame = camera.CFrame:Lerp(desired, math.min(1, deltaTime * 7))
+        end
+        return
+    end
+    if showcaseTour and originX then
+        tourAngle += deltaTime * 0.035
+        camera.CameraType = Enum.CameraType.Scriptable
+        local focus = Vector3.new(originX, 5, -4)
+        local framing = math.max(1, 1.2 * camera.ViewportSize.Y / math.max(1, camera.ViewportSize.X))
+        camera.CFrame = CFrame.lookAt(focus + Vector3.new(math.sin(tourAngle) * 185, 145, math.cos(tourAngle) * 185) * framing, focus)
+        ghost.Transparency = 1
+        return
+    end
+    if not buildMode or not originX then
+        return
+    end
+    camera.CameraType = Enum.CameraType.Scriptable
+    local focus = Vector3.new(originX + viewX, 0, viewZ)
+    camera.CFrame = CFrame.lookAt(focus + Vector3.new(0, BuildCamera.BaseHeight * viewZoom,
+        BuildCamera.BaseDepth * viewZoom), focus)
+    if currentTool == "Recolor" or currentTool == "EditSlide" then
+        ghost.Transparency = 1
+        return
+    end
+    local position = UserInputService:GetMouseLocation()
+    local x, z = cellAt(position)
+    if not x then
+        ghost.Transparency = 1
+        return
+    end
+    x, z = Grid.placementCell(currentTool, x, z, Config)
+    ghost.Position = Vector3.new(originX + x * Config.CellSize, 0.35, z * Config.CellSize)
+    ghost.Color = currentTool == "Slide" and Config.Palette[selectedColor].color
+        or currentTool == "Entrance" and aqua
+        or currentTool == "Erase" and Color3.fromRGB(255, 108, 108)
+        or gold
+    ghost.Transparency = 0.46
+end)
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="Workspace" referent="13">
+    <Properties>
+      <string name="Name">Workspace</string>
+      <BinaryString name="AttributesSerialize">AQAAAAwAAABTaG93Y2FzZU1vZGUDAQ==</BinaryString>
+      <bool name="NeedsPivotMigration">false</bool>
+    </Properties>
+  </Item>
+</roblox>

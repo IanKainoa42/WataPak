@@ -25,6 +25,9 @@ local pale = Color3.fromRGB(222, 250, 249)
 local gold = Color3.fromRGB(255, 207, 101)
 local dim = Color3.fromRGB(151, 186, 194)
 
+local showcaseMode = workspace:GetAttribute("ShowcaseMode") == true
+local showcaseTour = showcaseMode
+local tourAngle = 0
 local buildMode = true
 local currentTool = "Entrance"
 local selectedColor = 1
@@ -231,6 +234,20 @@ local panRightButton = makeButton(cameraBar, "Pan right", "▶", UDim2.fromOffse
 local helpPanel = makeFrame(gui, "How to move", UDim2.fromOffset(354, 126), UDim2.new(0.5, -177, 0, 188), navy)
 makeLabel(helpPanel, "Controls", "VIEW  Right-drag / arrows move the camera. Scroll / + / − zoom. CENTER resets.\n\nBUILD  Click sand to place. Drag to paint paths. X = left/right, Z = forward/back on the ground.\n\nSLIDES  Drag numbered ground points for X/Z. Select a point, then RAISE / LOWER for Y (height). One block = 4 studs. The last point stays at the pool.\n\nEXPLORE  WASD walks. TEST RIDE follows your slide.",
     UDim2.new(1, -24, 1, -18), UDim2.fromOffset(12, 9), 12, pale)
+
+local tourTitle = makeFrame(gui, "Showcase title", UDim2.new(1, -40, 0, 74), UDim2.fromOffset(20, 62), navy)
+makeLabel(tourTitle, "Name", "LAGOON COVE", UDim2.new(1, -28, 0, 32), UDim2.fromOffset(14, 8), 24, aqua).Font = Enum.Font.GothamBlack
+local tourStats = makeLabel(tourTitle, "Live stats", "WATAPAK · 3 slides · gates open", UDim2.new(1, -28, 0, 22), UDim2.fromOffset(14, 43), 13, pale)
+local tourControls = makeFrame(gui, "Showcase controls", UDim2.new(1, -40, 0, 86), UDim2.new(0, 20, 1, -106), navy)
+makeLabel(tourControls, "Caption", "Ride the slides. Explore the park. Make it your own.", UDim2.new(1, -24, 0, 25), UDim2.fromOffset(12, 5), 12, dim)
+local tourRideButton = makeButton(tourControls, "Ride showcase", "RIDE A SLIDE", UDim2.new(0.333, -16, 0, 40), UDim2.fromOffset(12, 35), aqua)
+tourRideButton.TextColor3 = navy
+local tourExploreButton = makeButton(tourControls, "Explore showcase", "WALK AROUND", UDim2.new(0.333, -16, 0, 40), UDim2.new(0.333, 6, 0, 35), panelColor)
+local tourEditButton = makeButton(tourControls, "Edit showcase", "EDIT PARK", UDim2.new(0.333, -16, 0, 40), UDim2.new(0.666, 0, 0, 35), panelColor)
+local returnTourButton = makeButton(gui, "Return to tour", "PARK TOUR", UDim2.fromOffset(130, 35), UDim2.new(0.5, -65, 1, -132), navy)
+returnTourButton.Visible = false
+tourTitle.Visible = showcaseTour
+tourControls.Visible = showcaseTour
 
 local ghost = Instance.new("Part")
 ghost.Name = "Placement preview"
@@ -441,7 +458,13 @@ raiseButton.MouseButton1Click:Connect(function() adjustSelectedHeight(1) end)
 lowerButton.MouseButton1Click:Connect(function() adjustSelectedHeight(-1) end)
 
 local function refreshPanels()
-    if not buildMode then
+    game:GetService("ProximityPromptService").Enabled = not showcaseTour and not buildMode and not rideActive
+    tourTitle.Visible = showcaseTour
+    tourControls.Visible = showcaseTour
+    returnTourButton.Visible = showcaseMode and not showcaseTour and not rideActive
+    top.Visible = not showcaseTour
+    bottom.Visible = not showcaseTour
+    if showcaseTour or not buildMode then
         left.Visible = false
         right.Visible = false
         future.Visible = false
@@ -625,7 +648,7 @@ local function setBuildMode(value)
     clearStroke()
     refreshPanels()
     ghost.Transparency = value and 0.46 or 1
-    draftFolder.Parent = value and workspace or nil
+    draftFolder.Parent = value and not showcaseTour and workspace or nil
     viewButton.Text = value and "EXPLORE" or "BUILD"
     if not value then
         hintLabel.Text = "Explore: WASD to walk, mouse to look. Click BUILD to return to your blueprint."
@@ -640,6 +663,28 @@ local function setBuildMode(value)
         refreshHint()
     end
 end
+
+tourEditButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    currentTool = "EditSlide"
+    menuOpen = false
+    setBuildMode(true)
+    refreshSelections()
+end)
+tourExploreButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    setBuildMode(false)
+end)
+tourRideButton.MouseButton1Click:Connect(function()
+    showcaseTour = false
+    setBuildMode(false)
+    actions:FireServer({ type = "TestRide" })
+end)
+returnTourButton.MouseButton1Click:Connect(function()
+    if rideActive then return end
+    showcaseTour = true
+    setBuildMode(true)
+end)
 
 toolsToggle.MouseButton1Click:Connect(function()
     if mobileLayout and helpOpen then
@@ -896,7 +941,7 @@ local function selectSlide(id)
 end
 
 local function placeAt(screenPosition)
-    if not buildMode or not originX then
+    if showcaseTour or not buildMode or not originX then
         return
     end
     local x, z = cellAt(screenPosition)
@@ -957,7 +1002,7 @@ local function placeAt(screenPosition)
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
-    if not buildMode or processed then
+    if showcaseTour or not buildMode or processed then
         return
     end
     if input.UserInputType == Enum.UserInputType.MouseButton2 then
@@ -1024,6 +1069,7 @@ updates.OnClientEvent:Connect(function(state)
     end
     cashLabel.Text = "$" .. tostring(state.cash or 0)
     riderLabel.Text = tostring(state.riders or 0) .. " riders"
+    tourStats.Text = "WATAPAK · " .. tostring(state.slides or 0) .. " slides · " .. tostring(state.riders or 0) .. " rides completed · gates " .. (state.open and "open" or "closed")
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true
     slideDetails = state.slideDetails or {}
@@ -1052,6 +1098,7 @@ rideCamera.OnClientEvent:Connect(function(action, direction)
     if action == "Start" then
         setBuildMode(false)
         rideActive = true
+        refreshPanels()
         rideDirection = direction
         camera.CameraType = Enum.CameraType.Scriptable
         hintLabel.Text = "Test ride: the camera follows every turn. You can build again when it ends."
@@ -1064,6 +1111,11 @@ rideCamera.OnClientEvent:Connect(function(action, direction)
         if humanoid then
             camera.CameraSubject = humanoid
         end
+        if showcaseMode then
+            showcaseTour = true
+            setBuildMode(true)
+        end
+        refreshPanels()
         refreshHint()
     end
 end)
@@ -1076,7 +1128,7 @@ local function syncOrigin()
 end
 player:GetAttributeChangedSignal("ParkReady"):Connect(syncOrigin)
 local function syncSaveAvailability()
-    saveLabel.Text = player:GetAttribute("SaveAvailable") == false and "SESSION ONLY · not saved" or ""
+    saveLabel.Text = showcaseMode and "SHOWCASE · session only" or player:GetAttribute("SaveAvailable") == false and "SESSION ONLY · not saved" or ""
 end
 player:GetAttributeChangedSignal("SaveAvailable"):Connect(syncSaveAvailability)
 syncSaveAvailability()
@@ -1102,6 +1154,15 @@ RunService.RenderStepped:Connect(function(deltaTime)
                 focus + flat * 5)
             camera.CFrame = camera.CFrame:Lerp(desired, math.min(1, deltaTime * 7))
         end
+        return
+    end
+    if showcaseTour and originX then
+        tourAngle += deltaTime * 0.035
+        camera.CameraType = Enum.CameraType.Scriptable
+        local focus = Vector3.new(originX, 5, -4)
+        local framing = math.max(1, 1.2 * camera.ViewportSize.Y / math.max(1, camera.ViewportSize.X))
+        camera.CFrame = CFrame.lookAt(focus + Vector3.new(math.sin(tourAngle) * 185, 145, math.cos(tourAngle) * 185) * framing, focus)
+        ghost.Transparency = 1
         return
     end
     if not buildMode or not originX then

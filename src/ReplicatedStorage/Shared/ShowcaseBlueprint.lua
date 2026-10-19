@@ -1,0 +1,50 @@
+-- A repeatable demo park. This data never replaces a player's saved park.
+local Blueprint = {}
+
+function Blueprint.create()
+    local cells, used = {}, {}
+    local function tile(x, z, kind)
+        local key = x .. ":" .. z
+        if used[key] then return end
+        used[key] = true
+        table.insert(cells, { x = x, z = z, kind = kind })
+    end
+    tile(0, 9, "Entrance")
+    for z = -1, 8 do tile(0, z, "Path") end
+    for x = -7, 7 do
+        if x ~= 0 then tile(x, 5, "Path") end
+    end
+    for _, x in { -6, 6 } do
+        for z = 2, 4 do tile(x, z, "Queue") end
+    end
+    tile(0, -2, "Queue")
+    tile(1, 7, "Snack")
+    for _, x in { -3, 3 } do
+        tile(x, 6, "Snack")
+        tile(x, 8, "Palm")
+    end
+    for _, x in { -9, 9 } do
+        for _, z in { -8, -2, 5, 8 } do tile(x, z, "Palm") end
+    end
+    return {
+        version = 1, cash = 5000, riders = 0, open = true, cells = cells,
+        slides = {
+            { color = 1, points = {
+                { x = -6, z = 1, height = 36 }, { x = -8, z = -3, height = 29 },
+                { x = -5, z = -7, height = 18 }, { x = -2, z = -5, height = 10 },
+                { x = -4, z = -1, height = 2 },
+            } },
+            { color = 2, points = {
+                { x = 6, z = 1, height = 32 }, { x = 8, z = -4, height = 23 },
+                { x = 5, z = -8, height = 15 }, { x = 2, z = -5, height = 8 },
+                { x = 4, z = -1, height = 2 },
+            } },
+            { color = 4, points = {
+                { x = 0, z = -3, height = 44 }, { x = -2, z = -7, height = 32 },
+                { x = 1, z = -9, height = 20 }, { x = 4, z = -7, height = 10 },
+                { x = 0, z = -5, height = 2 },
+            } },
+        },
+    }
+end
+return Blueprint
