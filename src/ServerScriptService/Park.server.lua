@@ -8,6 +8,7 @@ local shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(shared:WaitForChild("Config"))
 local Grid = require(shared:WaitForChild("Grid"))
 local SlideTrack = require(shared:WaitForChild("SlideTrack"))
+local Progression = require(shared:WaitForChild("Progression"))
 
 local remotes = Instance.new("Folder")
 remotes.Name = "WataPakRemotes"
@@ -321,6 +322,25 @@ local function reachableSlide(plot, startIndex)
     return nil, nil
 end
 
+local function parkLevel(plot)
+    return Progression.levelForXp(plot.progression.xp, Config)
+end
+
+local function progressionUnlocked(plot, kind)
+    if showcase then
+        return true
+    end
+    return Progression.isBuildUnlocked(parkLevel(plot), kind, Config)
+end
+
+local function plotSnapshot(plot)
+    return Progression.snapshotFromPlot(plot, reachableSlide(plot) ~= nil)
+end
+
+local function refreshMilestones(plot)
+    Progression.evaluateMilestones(plotSnapshot(plot), plot.progression, Config)
+end
+
 local function statusFor(plot)
     if not plot.entrance then
         return "Click PLACE ENTRANCE to add your free gate."
@@ -333,7 +353,8 @@ local function statusFor(plot)
         return "Guests need a path and queue connected to a slide tower."
     end
     if plot.open then
-        return "Park open! Guests are heading to your slides."
+        local appeal = Progression.appeal(plotSnapshot(plot), Config)
+        return string.format("Park open! Level %d · appeal %d · guests arriving.", parkLevel(plot), appeal)
     end
     return "Ready to open! Guests will arrive right away."
 end
@@ -342,6 +363,7 @@ local function sendState(plot, message, clearDraft)
     if not plot.player.Parent then
         return
     end
+    refreshMilestones(plot)
     local slideDetails = {}
     for _, slide in plot.slides do
         table.insert(slideDetails, {
@@ -350,6 +372,9 @@ local function sendState(plot, message, clearDraft)
             color = slide.color,
         })
     end
+    local snapshot = plotSnapshot(plot)
+    local levelInfo = Progression.levelInfo(plot.progression.xp, Config)
+    local appeal = Progression.appeal(snapshot, Config)
     updates:FireClient(plot.player, {
         cash = plot.cash,
         riders = plot.riders,
@@ -360,6 +385,20 @@ local function sendState(plot, message, clearDraft)
         status = statusFor(plot),
         message = message,
         clearDraft = clearDraft == true,
+        parkLevel = levelInfo.level,
+        parkXp = plot.progression.xp,
+        xpIntoLevel = levelInfo.xpIntoLevel,
+        xpForNext = levelInfo.xpForNext,
+        appeal = appeal,
+        maxSlides = showcase and Config.MaxSlides or Progression.maxSlides(levelInfo.level, Config),
+        buildUnlocks = {
+            Snack = progressionUnlocked(plot, "Snack"),
+            Palm = progressionUnlocked(plot, "Palm"),
+        },
+        goal = Progression.nextGoal(snapshot, Config),
+        upgrades = Progression.upgradeSnapshot(plot.progression, levelInfo.level, Config),
+        catalog = Progression.catalogEntries(levelInfo.level, Config),
+        ticketBonus = Progression.ticketBonus(plot.progression, Config),
     })
 end
 
@@ -373,13 +412,27 @@ local function serialize(plot)
     for _, slide in plot.slides do
         table.insert(slides, { points = slide.points, color = slide.color })
     end
+    plot.progression.lastLogout = os.time()
     return {
-        version = 1,
+        version = 2,
         cash = plot.cash,
         riders = plot.riders,
         open = plot.open,
         cells = cells,
         slides = slides,
+        progression = (function()
+            local milestoneList = {}
+            for id in plot.progression.milestones do
+                table.insert(milestoneList, id)
+            end
+            return {
+                xp = plot.progression.xp,
+                lifetimeCash = plot.progression.lifetimeCash,
+                upgrades = plot.progression.upgrades,
+                milestones = milestoneList,
+                lastLogout = plot.progression.lastLogout,
+            }
+        end)(),
     }
 end
 
@@ -404,10 +457,40 @@ local function save(plot)
     end
 end
 
-local function restore(plot, data)
-    if type(data) ~= "table" or data.version ~= 1 then
+local function restoreProgression(plot, data)
+    if type(data) ~= "table" then
+        plot.progression = Progression.defaultState()
         return
     end
+    if type(data.progression) == "table" then
+        plot.progression = Progression.normalizeState(data.progression)
+    elseif data.version == 1 then
+        plot.progression = Progression.migrateFromLegacy(data)
+    else
+        plot.progression = Progression.defaultState()
+    end
+end
+
+local function applyOfflineEarnings(plot)
+    if showcase or not store then
+        return
+    end
+    local payout, elapsed = Progression.offlineEarnings(plotSnapshot(plot), os.time(), Config)
+    if payout <= 0 then
+        return
+    end
+    plot.cash += payout
+    Progression.recordEarnings(plot.progression, payout, Config)
+    plot.dirty = true
+    local minutes = math.floor(elapsed / 60)
+    plot.offlineMessage = string.format("Welcome back! +$%d from %d min offline.", payout, minutes)
+end
+
+local function restore(plot, data)
+    if type(data) ~= "table" or (data.version ~= 1 and data.version ~= 2) then
+        return
+    end
+    restoreProgression(plot, data)
     if type(data.cash) == "number" and data.cash == data.cash then
         plot.cash = math.clamp(math.floor(data.cash), 0, 100000000)
     end
@@ -498,6 +581,8 @@ local function createPlot(player, slot)
         saveEnabled = false,
         guestCount = 0,
         queueCount = 0,
+        progression = Progression.defaultState(),
+        offlineMessage = nil,
     }
     plots[player] = plot
     player:SetAttribute("PlotOriginX", originX)
@@ -533,9 +618,11 @@ local function createPlot(player, slot)
         player:SetAttribute("SaveAvailable", false)
     end
 
+    applyOfflineEarnings(plot)
     plot.ready = true
     player:SetAttribute("ParkReady", true)
-    sendState(plot)
+    sendState(plot, plot.offlineMessage)
+    plot.offlineMessage = nil
     return plot
 end
 
@@ -561,7 +648,8 @@ local function moveGuest(guest, destination, duration)
 end
 
 local function spawnGuest(plot)
-    if not plot.active or not plot.entrance or plot.guestCount >= 8 then
+    local maxGuests = Progression.maxGuests(plot.progression, Config)
+    if not plot.active or not plot.entrance or plot.guestCount >= maxGuests then
         return
     end
     plot.guestCount += 1
@@ -577,38 +665,47 @@ local function spawnGuest(plot)
             bubble(guest, "How do I reach a slide?")
             task.wait(2.3)
         else
-            plot.cash += 10
+            local admission = Progression.admissionPayout(plot.progression, Config)
+            plot.cash += admission
+            Progression.recordEarnings(plot.progression, admission, Config)
             plot.dirty = true
             sendState(plot)
+            local walkSpeed = Progression.guestMoveSpeed(plot.progression, Config)
             for _, step in route do
                 if not plot.active or not guest.Parent then
                     break
                 end
-                moveGuest(guest, point(plot, step.x, step.z, 2.2), 0.31)
+                moveGuest(guest, point(plot, step.x, step.z, 2.2), math.max(0.12, 10 / walkSpeed))
             end
             if plot.active and guest.Parent and slide.model.Parent then
                 plot.queueCount += 1
                 if plot.queueCount >= 3 then
                     bubble(guest, "This line is long!")
                 end
-                task.wait(1.3 + plot.queueCount * 0.35)
+                local queueScale = Progression.queueWaitMultiplier(plot.progression, Config)
+                task.wait((1.3 + plot.queueCount * 0.35) * queueScale)
                 plot.queueCount = math.max(0, plot.queueCount - 1)
                 slide.guestRiders = (slide.guestRiders or 0) + 1
                 local positions = slidePositions(plot, slide)
-                moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), 0.5)
+                local rideSpeed = Progression.rideMoveSpeed(plot.progression, Config)
+                moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), math.max(0.12, 10 / rideSpeed))
                 for index = 2, #positions do
                     if not plot.active or not guest.Parent or not slide.model.Parent then
                         break
                     end
-                    local duration = math.max(0.08, (positions[index] - positions[index - 1]).Magnitude / 32)
+                    local duration = math.max(0.08, (positions[index] - positions[index - 1]).Magnitude / rideSpeed)
                     moveGuest(guest, positions[index] + Vector3.new(0, 2, 0), duration)
                 end
                 slide.guestRiders = math.max(0, (slide.guestRiders or 1) - 1)
                 if plot.active and guest.Parent and slide.model.Parent then
-                    plot.cash += 15
+                    local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
+                    local ridePay = Progression.ridePayout(plot.progression, Config, hadSnack)
+                    plot.cash += ridePay
                     plot.riders += 1
-                    if Grid.hasSnackByRoute(plot.cells, route) then
-                        plot.cash += 8
+                    Progression.recordEarnings(plot.progression, ridePay, Config)
+                    Progression.recordRide(plot.progression, Config)
+                    refreshMilestones(plot)
+                    if hadSnack then
                         bubble(guest, "Snack break!")
                     else
                         bubble(guest, "That was fun! I'm hungry.")
@@ -626,7 +723,11 @@ end
 
 local function guestLoop(plot)
     while plot.active do
-        task.wait(showcase and 1.1 or 2.4)
+        local snapshot = plotSnapshot(plot)
+        local appeal = Progression.appeal(snapshot, Config)
+        local waitTime = showcase and 1.1
+            or Progression.spawnInterval(plot.progression, Config, plot.open, appeal)
+        task.wait(waitTime)
         if plot.open then
             spawnGuest(plot)
         end
@@ -647,6 +748,10 @@ local function placeTile(plot, payload)
     local key = Grid.key(x, z)
     if plot.cells[key] then
         return "That space is occupied. Use Erase to change it."
+    end
+    if not progressionUnlocked(plot, kind) then
+        local need = Config.Progression.BuildUnlocks[kind] or 1
+        return string.format("Unlocks at Park Level %d. Earn XP from rides and cash.", need)
     end
     local price = Config.Prices[kind]
     if plot.cash < price then
@@ -719,7 +824,14 @@ local function removeTile(plot, payload)
 end
 
 local function addSlide(plot, payload)
-    if #plot.slides >= Config.MaxSlides then
+    local slideCap = showcase and Config.MaxSlides or Progression.maxSlides(parkLevel(plot), Config)
+    if #plot.slides >= slideCap then
+        if slideCap < Config.MaxSlides then
+            return string.format(
+                "Reach Park Level %d for another slide slot.",
+                Progression.nextSlideSlotLevel(slideCap, Config)
+            ), false
+        end
         return "This prototype supports up to four slides.", false
     end
     if not validateSlidePoints(payload.points) then
@@ -884,7 +996,26 @@ actions.OnServerEvent:Connect(function(player, payload)
         else
             plot.open = true
             plot.dirty = true
+            refreshMilestones(plot)
             message = "Gates open!"
+        end
+    elseif payload.type == "BuyUpgrade" then
+        if showcase then
+            message = "Upgrades are disabled in the showcase tour."
+        elseif type(payload.upgradeId) ~= "string" then
+            message = "Unknown upgrade."
+        else
+            local level = parkLevel(plot)
+            local ok, info = Progression.canBuyUpgrade(plot.progression, level, plot.cash, payload.upgradeId, Config)
+            if not ok then
+                message = info
+            else
+                plot.cash -= info
+                Progression.applyUpgrade(plot.progression, payload.upgradeId)
+                plot.dirty = true
+                local def = Progression.upgradeDef(Config, payload.upgradeId)
+                message = def and (def.name .. " upgraded!") or "Upgrade purchased."
+            end
         end
     else
         return

@@ -22,8 +22,26 @@ To share the demo, send **WataPak-Showcase.rbxlx** to your buddy; they need Robl
 4. Select **Custom slide** and tap 3–7 points. The first point is the tower; each following point shapes the curve. Drag a numbered point across the ground. Select it (or use **◀ Point / Point ▶**), then click **Raise +1 Block / Lower −1 Block** to change its height. Choose a color and press **Build Slide**.
 5. Press **Test Ride** as soon as a slide is built. The camera follows its turns automatically. To change a finished slide, select **Edit existing slide**, click it, drag its points, and press **Save Slide**. Test Ride follows the slide you most recently built or edited.
 6. Press **Open Gates** once the entrance, path, and queue connect; guests then arrive, ride, and earn park cash.
+7. Watch **Park Level** and **Appeal** rise as you earn cash and complete rides. The **NEXT** goal strip tells you what to do. Open **UPGRADES** to buy ticket price, guest arrivals, capacity, and queue speed (the server validates every purchase). **FUTURE** lists mega attractions and the level required to preview them.
 
-The build UI also supports snack bars, palms, recoloring a slide, and erasing tiles or slides for a partial refund. Each player gets a separate plot. The catalogue shows the planned wave pool, lazy river, and water show, but these are not playable yet.
+The build UI also supports snack bars (Park Level 2), palms (Level 3), recoloring a slide, and erasing tiles or slides for a partial refund. Each player gets a separate plot. Slide slots unlock at levels 1 / 4 / 6 / 9 (up to four slides). Wave pool, lazy river, and water show appear in the catalogue as level-gated previews; gameplay for those rides is still future work.
+
+### Tycoon loop (first ~15 minutes)
+
+| Minute (approx.) | What you feel |
+| --- | --- |
+| 0–2 | Place entrance, path, queue, first slide, open gates. First guests pay **admission + ride** cash and grant XP. |
+| 2–4 | **Park Level 2** — snack bars unlock. Buy **Ticket price** when you can afford it. |
+| 4–6 | **Level 3** — palms and **Park capacity**. Appeal starts pulling guests a bit faster. |
+| 6–9 | **Level 4** — second slide slot and **Queue speed**. |
+| 9–12 | **Guest arrivals** upgrades and a third slide slot at Level 6. |
+| 12–15 | Push toward **Level 8** to preview the wave pool in **FUTURE**. Offline earnings accrue after publish (see below). |
+
+**Economy rules (server-side):** Cash and XP only change on the server. Clients request builds and upgrades; the server checks cost, unlock level, and slide caps. Published experiences save `version = 2` data (cash, park layout, and progression). Unpublished Studio play shows **SESSION ONLY · not saved** when DataStore is unavailable; progression still runs for the session.
+
+**Offline earnings:** When DataStore loads your park, if you were open with at least one slide, you earn a fraction of live guest income for time away (capped at 8 hours). Tune `OfflineEfficiency`, `OfflineGuestsPerMinute`, and `OfflineCapHours` in config.
+
+**Monetization hooks (not wired yet):** Multiply payouts in `Progression.recordEarnings`, boost offline efficiency, or add extra slide slots in `Progression.maxSlides` after reading a game pass — keep multipliers server-side only.
 
 ## Controls
 
@@ -48,7 +66,25 @@ luau tests/grid.luau
 luau tests/build_camera.luau
 luau tests/slide_track.luau
 luau tests/showcase.luau
+luau tests/progression.luau
 ```
+
+### Balance tuning
+
+All progression numbers live in `src/ReplicatedStorage/Shared/Config.lua` under `Config.Progression`:
+
+| Knob | Purpose |
+| --- | --- |
+| `LevelThresholds` | XP required for each park level (controls unlock pacing). |
+| `BuildUnlocks` / `SlideSlotsByLevel` | Which tools and slide counts unlock when. |
+| `AdmissionBase`, `RideBase`, `TicketBonusPerLevel`, `SnackBonus` | Guest payouts. |
+| `XpPerCash`, `XpPerRide`, `Milestones` | How fast level rises; one-time XP bumps. |
+| `Upgrades.*.costs` / `levelGates` | Cash prices and park level required per upgrade tier. |
+| `BaseMaxGuests`, `GuestsPerCapacityLevel`, spawn interval fields | Crowd size and arrival rate. |
+| `Appeal*` + `AppealSpawnFactor` | Variety → appeal → slightly faster spawns. |
+| `Catalog` | Future attraction preview levels and copy. |
+
+Pure logic tests in `src/ReplicatedStorage/Shared/Progression.lua` are covered by `tests/progression.luau`.
 
 Edit the Luau files under `src/`, rebuild, and reopen the place file. The `.rbxlx` file is included for a simple first run. The project does not require the Rojo Studio plugin unless you want live syncing.
 

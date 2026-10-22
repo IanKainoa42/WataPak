@@ -49,6 +49,116 @@ Config.PlotSize = 80
 Config.PlotSpacing = 110
 Config.StartCash = 650
 Config.MaxSlides = 4
+
+-- Tycoon loop tunables (see README balance table).
+Config.Progression = {
+    LevelThresholds = {
+        0, 80, 200, 380, 620, 900, 1250, 1700, 2250, 2900, 3650, 4500, 5500, 6650, 8000,
+    },
+    BuildUnlocks = {
+        Entrance = 1,
+        Path = 1,
+        Queue = 1,
+        Slide = 1,
+        Snack = 2,
+        Palm = 3,
+    },
+    SlideSlotsByLevel = {
+        [1] = 1,
+        [4] = 2,
+        [6] = 3,
+        [9] = 4,
+    },
+    XpPerCash = 5,
+    XpPerRide = 8,
+    AdmissionBase = 8,
+    RideBase = 14,
+    TicketBonusPerLevel = 4,
+    SnackBonus = 8,
+    BaseMaxGuests = 6,
+    GuestsPerCapacityLevel = 2,
+    BaseSpawnInterval = 2.5,
+    MinSpawnInterval = 1.05,
+    ClosedSpawnInterval = 9999,
+    SpawnIntervalReductionPerLevel = 0.28,
+    QueueSpeedReductionPerLevel = 0.15,
+    BaseGuestMoveSpeed = 32,
+    GuestSpeedPerQueueLevel = 4,
+    BaseRideMoveSpeed = 32,
+    RideSpeedPerQueueLevel = 5,
+    BaseAppeal = 8,
+    AppealPerSlide = 6,
+    AppealPerSnack = 3,
+    AppealPerPalm = 2,
+    AppealPerTicketLevel = 2,
+    AppealPerParkLevel = 1,
+    MaxAppeal = 100,
+    AppealSpawnFactor = 0.012,
+    OfflineCapHours = 8,
+    OfflineMinSeconds = 120,
+    OfflineGuestsPerMinute = 2.2,
+    OfflineAppealFactor = 0.01,
+    OfflineEfficiency = 0.38,
+    GoalUpgradeOrder = { "ticket", "spawnRate", "capacity", "queueSpeed" },
+    Milestones = {
+        entrance = { title = "Place your entrance", detail = "Snap a free gate to the boardwalk.", xp = 25 },
+        firstSlide = { title = "Build your first slide", detail = "Shape a three-point curve.", xp = 60 },
+        openPark = { title = "Open the gates", detail = "Let guests ride and earn cash.", xp = 50 },
+        secondSlide = { title = "Build a second slide", detail = "Unlocks at Park Level 4.", xp = 80 },
+    },
+    Upgrades = {
+        ticket = {
+            name = "Ticket price",
+            description = "Guests pay more per admission and ride.",
+            levelGates = { 1, 3, 5, 7, 9 },
+            costs = { 120, 260, 480, 780, 1200 },
+        },
+        spawnRate = {
+            name = "Guest arrivals",
+            description = "More guests arrive while the park is open.",
+            levelGates = { 2, 4, 6, 8, 10 },
+            costs = { 150, 320, 580, 920, 1400 },
+        },
+        capacity = {
+            name = "Park capacity",
+            description = "More guests can wander the park at once.",
+            levelGates = { 3, 5, 7, 9, 11 },
+            costs = { 180, 360, 620, 980, 1500 },
+        },
+        queueSpeed = {
+            name = "Queue speed",
+            description = "Lines move faster and rides feel snappier.",
+            levelGates = { 4, 6, 8, 10 },
+            costs = { 220, 450, 760, 1200 },
+        },
+    },
+    Catalog = {
+        {
+            id = "wavePool",
+            name = "Wave pool",
+            level = 8,
+            playable = false,
+            blurbLocked = "Locked until Park Level %d",
+            blurbUnlocked = "Coming soon — your level unlocks this preview.",
+        },
+        {
+            id = "lazyRiver",
+            name = "Lazy river",
+            level = 11,
+            playable = false,
+            blurbLocked = "Locked until Park Level %d",
+            blurbUnlocked = "Coming soon — expand toward river rides.",
+        },
+        {
+            id = "waterShow",
+            name = "Water show",
+            level = 13,
+            playable = false,
+            blurbLocked = "Locked until Park Level %d",
+            blurbUnlocked = "Coming soon — fountain spectaculars.",
+        },
+    },
+}
 Config.MinSlidePoints = 3
 Config.MaxSlidePoints = 7
 Config.SlideCurveSteps = 4
@@ -210,6 +320,481 @@ return Grid
       </Item>
       <Item class="ModuleScript" referent="5">
         <Properties>
+          <string name="Name">Progression</string>
+          <string name="Source"><![CDATA[--[[
+    Server-authoritative tycoon progression: park level, unlocks, upgrades, and economy math.
+    Pure logic only — no Roblox services. Tunables live in Config.Progression.
+]]
+
+local Progression = {}
+
+local function clampInt(value, minValue, maxValue)
+    if type(value) ~= "number" or value ~= value then
+        return minValue
+    end
+    return math.clamp(math.floor(value + 0.5), minValue, maxValue)
+end
+
+function Progression.defaultState()
+    return {
+        xp = 0,
+        lifetimeCash = 0,
+        upgrades = {
+            ticket = 0,
+            capacity = 0,
+            queueSpeed = 0,
+            spawnRate = 0,
+        },
+        milestones = {},
+        lastLogout = 0,
+    }
+end
+
+function Progression.normalizeState(raw)
+    local state = Progression.defaultState()
+    if type(raw) ~= "table" then
+        return state
+    end
+    if type(raw.xp) == "number" and raw.xp == raw.xp then
+        state.xp = math.max(0, math.floor(raw.xp))
+    end
+    if type(raw.lifetimeCash) == "number" and raw.lifetimeCash == raw.lifetimeCash then
+        state.lifetimeCash = math.max(0, math.floor(raw.lifetimeCash))
+    end
+    if type(raw.upgrades) == "table" then
+        for key, value in state.upgrades do
+            if type(raw.upgrades[key]) == "number" then
+                state.upgrades[key] = math.max(0, math.floor(raw.upgrades[key]))
+            end
+        end
+    end
+    if type(raw.milestones) == "table" then
+        for _, id in raw.milestones do
+            if type(id) == "string" then
+                state.milestones[id] = true
+            end
+        end
+    end
+    if type(raw.lastLogout) == "number" and raw.lastLogout == raw.lastLogout then
+        state.lastLogout = math.max(0, math.floor(raw.lastLogout))
+    end
+    return state
+end
+
+function Progression.migrateFromLegacy(plotSnapshot)
+    local state = Progression.defaultState()
+    local cash = type(plotSnapshot.cash) == "number" and plotSnapshot.cash or 0
+    local riders = type(plotSnapshot.riders) == "number" and plotSnapshot.riders or 0
+    state.lifetimeCash = math.max(0, math.floor(cash))
+    state.xp = riders * 8 + math.floor(state.lifetimeCash / 5)
+    return state
+end
+
+function Progression.levelForXp(xp, config)
+    local thresholds = config.Progression.LevelThresholds
+    local level = 1
+    for index = #thresholds, 1, -1 do
+        if xp >= thresholds[index] then
+            level = index
+            break
+        end
+    end
+    return level
+end
+
+function Progression.levelInfo(xp, config)
+    local level = Progression.levelForXp(xp, config)
+    local thresholds = config.Progression.LevelThresholds
+    local currentFloor = thresholds[level] or 0
+    local nextThreshold = thresholds[level + 1]
+    if not nextThreshold then
+        return {
+            level = level,
+            xp = xp,
+            xpIntoLevel = xp - currentFloor,
+            xpForNext = 0,
+            isMax = true,
+        }
+    end
+    return {
+        level = level,
+        xp = xp,
+        xpIntoLevel = xp - currentFloor,
+        xpForNext = nextThreshold - currentFloor,
+        isMax = false,
+    }
+end
+
+function Progression.maxSlides(level, config)
+    local caps = config.Progression.SlideSlotsByLevel
+    local cap = 1
+    for requiredLevel, slots in caps do
+        if level >= requiredLevel and slots > cap then
+            cap = slots
+        end
+    end
+    return math.min(cap, config.MaxSlides)
+end
+
+function Progression.nextSlideSlotLevel(currentCap, config)
+    for level = 1, #config.Progression.LevelThresholds do
+        if Progression.maxSlides(level, config) > currentCap then
+            return level
+        end
+    end
+    return #config.Progression.LevelThresholds
+end
+
+function Progression.isBuildUnlocked(level, kind, config)
+    local rules = config.Progression.BuildUnlocks[kind]
+    if rules == nil then
+        return false
+    end
+    return level >= rules
+end
+
+function Progression.upgradeDef(config, upgradeId)
+    return config.Progression.Upgrades[upgradeId]
+end
+
+function Progression.upgradeLevel(state, upgradeId)
+    return state.upgrades[upgradeId] or 0
+end
+
+function Progression.maxUpgradeLevel(config, upgradeId, parkLevel)
+    local def = Progression.upgradeDef(config, upgradeId)
+    if not def then
+        return 0
+    end
+    local maxLevel = 0
+    for index, requiredLevel in def.levelGates do
+        if parkLevel >= requiredLevel then
+            maxLevel = index
+        end
+    end
+    return math.min(maxLevel, #def.costs)
+end
+
+function Progression.upgradeCost(config, upgradeId, nextLevel)
+    local def = Progression.upgradeDef(config, upgradeId)
+    if not def or nextLevel < 1 or nextLevel > #def.costs then
+        return nil
+    end
+    return def.costs[nextLevel]
+end
+
+function Progression.canBuyUpgrade(state, parkLevel, cash, upgradeId, config)
+    local def = Progression.upgradeDef(config, upgradeId)
+    if not def then
+        return false, "Unknown upgrade."
+    end
+    local current = Progression.upgradeLevel(state, upgradeId)
+    local allowedMax = Progression.maxUpgradeLevel(config, upgradeId, parkLevel)
+    if current >= allowedMax then
+        return false, "Raise your park level to unlock the next tier."
+    end
+    if current >= #def.costs then
+        return false, "This upgrade is maxed out."
+    end
+    local cost = def.costs[current + 1]
+    if cash < cost then
+        return false, "Not enough park cash."
+    end
+    return true, cost
+end
+
+function Progression.applyUpgrade(state, upgradeId)
+    state.upgrades[upgradeId] = Progression.upgradeLevel(state, upgradeId) + 1
+end
+
+function Progression.recordEarnings(state, amount, config)
+    if amount <= 0 then
+        return 0
+    end
+    state.lifetimeCash += amount
+    local xpGain = math.max(1, math.floor(amount / config.Progression.XpPerCash))
+    state.xp += xpGain
+    return xpGain
+end
+
+function Progression.recordRide(state, config)
+    state.xp += config.Progression.XpPerRide
+end
+
+function Progression.claimMilestone(state, id, config)
+    if state.milestones[id] then
+        return 0
+    end
+    local reward = config.Progression.Milestones[id]
+    if not reward then
+        return 0
+    end
+    state.milestones[id] = true
+    state.xp += reward.xp or 0
+    return reward.xp or 0
+end
+
+function Progression.ticketBonus(state, config)
+    local level = Progression.upgradeLevel(state, "ticket")
+    return level * config.Progression.TicketBonusPerLevel
+end
+
+function Progression.admissionPayout(state, config)
+    return config.Progression.AdmissionBase + Progression.ticketBonus(state, config)
+end
+
+function Progression.ridePayout(state, config, hadSnack)
+    local total = config.Progression.RideBase + Progression.ticketBonus(state, config)
+    if hadSnack then
+        total += config.Progression.SnackBonus
+    end
+    return total
+end
+
+function Progression.maxGuests(state, config)
+    local base = config.Progression.BaseMaxGuests
+    local perLevel = config.Progression.GuestsPerCapacityLevel
+    local capLevel = Progression.upgradeLevel(state, "capacity")
+    return base + capLevel * perLevel
+end
+
+function Progression.spawnInterval(state, config, parkOpen, appeal)
+    if not parkOpen then
+        return config.Progression.ClosedSpawnInterval
+    end
+    local base = config.Progression.BaseSpawnInterval
+    local spawnLevel = Progression.upgradeLevel(state, "spawnRate")
+    base -= spawnLevel * config.Progression.SpawnIntervalReductionPerLevel
+    base = math.max(config.Progression.MinSpawnInterval, base)
+    local appealFactor = 1 + (appeal or 0) * config.Progression.AppealSpawnFactor
+    return base / appealFactor
+end
+
+function Progression.queueWaitMultiplier(state, config)
+    local level = Progression.upgradeLevel(state, "queueSpeed")
+    return math.max(0.45, 1 - level * config.Progression.QueueSpeedReductionPerLevel)
+end
+
+function Progression.guestMoveSpeed(state, config)
+    local level = Progression.upgradeLevel(state, "queueSpeed")
+    return config.Progression.BaseGuestMoveSpeed + level * config.Progression.GuestSpeedPerQueueLevel
+end
+
+function Progression.rideMoveSpeed(state, config)
+    local level = Progression.upgradeLevel(state, "queueSpeed")
+    return config.Progression.BaseRideMoveSpeed + level * config.Progression.RideSpeedPerQueueLevel
+end
+
+function Progression.appeal(snapshot, config)
+    local score = config.Progression.BaseAppeal
+    score += (snapshot.slides or 0) * config.Progression.AppealPerSlide
+    score += (snapshot.snacks or 0) * config.Progression.AppealPerSnack
+    score += (snapshot.palms or 0) * config.Progression.AppealPerPalm
+    score += Progression.upgradeLevel(snapshot.progression, "ticket") * config.Progression.AppealPerTicketLevel
+    score += Progression.levelForXp(snapshot.progression.xp, config) * config.Progression.AppealPerParkLevel
+    return math.clamp(score, 0, config.Progression.MaxAppeal)
+end
+
+function Progression.countCells(cells)
+    local snacks, palms = 0, 0
+    if type(cells) ~= "table" then
+        return snacks, palms
+    end
+    for _, kind in cells do
+        if kind == "Snack" then
+            snacks += 1
+        elseif kind == "Palm" then
+            palms += 1
+        end
+    end
+    return snacks, palms
+end
+
+function Progression.offlineEarnings(snapshot, nowUnix, config)
+    local prog = snapshot.progression
+    local last = prog.lastLogout or 0
+    if last <= 0 or not snapshot.open or (snapshot.slides or 0) == 0 then
+        return 0, 0
+    end
+    local elapsed = math.max(0, (nowUnix or os.time()) - last)
+    local maxSeconds = config.Progression.OfflineCapHours * 3600
+    elapsed = math.min(elapsed, maxSeconds)
+    if elapsed < config.Progression.OfflineMinSeconds then
+        return 0, 0
+    end
+    local minutes = elapsed / 60
+    local perGuest = Progression.admissionPayout(prog, config) + Progression.ridePayout(prog, config, false)
+    local guestsPerMinute = config.Progression.OfflineGuestsPerMinute
+    guestsPerMinute *= (1 + Progression.appeal(snapshot, config) * config.Progression.OfflineAppealFactor)
+    local gross = minutes * guestsPerMinute * perGuest * config.Progression.OfflineEfficiency
+    local payout = math.floor(gross)
+    return payout, elapsed
+end
+
+function Progression.catalogEntries(parkLevel, config)
+    local entries = {}
+    for _, item in config.Progression.Catalog do
+        local unlocked = parkLevel >= item.level
+        table.insert(entries, {
+            id = item.id,
+            name = item.name,
+            level = item.level,
+            unlocked = unlocked,
+            playable = item.playable == true,
+            blurb = unlocked and item.blurbUnlocked or string.format(item.blurbLocked, item.level),
+        })
+    end
+    return entries
+end
+
+function Progression.upgradeSnapshot(state, parkLevel, config)
+    local list = {}
+    for upgradeId, def in config.Progression.Upgrades do
+        local current = Progression.upgradeLevel(state, upgradeId)
+        local maxAllowed = Progression.maxUpgradeLevel(config, upgradeId, parkLevel)
+        local atMax = current >= #def.costs
+        local nextCost = not atMax and def.costs[current + 1] or nil
+        table.insert(list, {
+            id = upgradeId,
+            name = def.name,
+            description = def.description,
+            level = current,
+            maxLevel = #def.costs,
+            parkLevelCap = maxAllowed,
+            nextCost = current < maxAllowed and nextCost or nil,
+            canBuy = current < maxAllowed and current < #def.costs,
+        })
+    end
+    table.sort(list, function(a, b)
+        return a.id < b.id
+    end)
+    return list
+end
+
+function Progression.nextGoal(snapshot, config)
+    local prog = snapshot.progression
+    local level = Progression.levelForXp(prog.xp, config)
+    local milestones = config.Progression.Milestones
+
+    local function milestoneGoal(id, fallbackTitle)
+        if prog.milestones[id] then
+            return nil
+        end
+        local def = milestones[id]
+        return {
+            id = id,
+            title = def and def.title or fallbackTitle,
+            detail = def and def.detail or "",
+            progress = 0,
+            target = 1,
+        }
+    end
+
+    if not snapshot.hasEntrance then
+        return milestoneGoal("entrance", { title = "Place your entrance", detail = "Free gate on the boardwalk." })
+    end
+    if (snapshot.slides or 0) == 0 then
+        return milestoneGoal("firstSlide", { title = "Build your first slide", detail = "Three points in the Slide Lab." })
+    end
+    if not snapshot.routeReady then
+        return {
+            id = "connectQueue",
+            title = "Connect path and queue",
+            detail = "Paint tiles from the gate to your slide tower.",
+            progress = 0,
+            target = 1,
+        }
+    end
+    if not snapshot.open then
+        return milestoneGoal("openPark", { title = "Open the gates", detail = "Start earning from guest rides." })
+    end
+
+    for _, upgradeId in config.Progression.GoalUpgradeOrder do
+        local def = config.Progression.Upgrades[upgradeId]
+        local current = Progression.upgradeLevel(prog, upgradeId)
+        local cap = Progression.maxUpgradeLevel(config, upgradeId, level)
+        if def and current < cap and current < #def.costs then
+            return {
+                id = "upgrade_" .. upgradeId,
+                title = "Upgrade: " .. def.name,
+                detail = def.description,
+                progress = current,
+                target = math.min(cap, #def.costs),
+            }
+        end
+    end
+
+    local nextLevel = level + 1
+    local thresholds = config.Progression.LevelThresholds
+    if thresholds[nextLevel] then
+        local info = Progression.levelInfo(prog.xp, config)
+        return {
+            id = "parkLevel",
+            title = "Reach Park Level " .. nextLevel,
+            detail = "Earn XP from rides and cash to grow your park.",
+            progress = info.xpIntoLevel,
+            target = info.xpForNext,
+        }
+    end
+
+    for _, item in config.Progression.Catalog do
+        if not item.playable and level < item.level then
+            return {
+                id = "unlock_" .. item.id,
+                title = "Unlock " .. item.name,
+                detail = string.format(item.blurbLocked, item.level),
+                progress = level,
+                target = item.level,
+            }
+        end
+    end
+
+    return {
+        id = "expand",
+        title = "Expand your water park",
+        detail = "Add slides, snacks, and upgrades to boost appeal.",
+        progress = 1,
+        target = 1,
+    }
+end
+
+function Progression.evaluateMilestones(snapshot, state, config)
+    local awards = 0
+    if snapshot.hasEntrance then
+        awards += Progression.claimMilestone(state, "entrance", config)
+    end
+    if (snapshot.slides or 0) > 0 then
+        awards += Progression.claimMilestone(state, "firstSlide", config)
+    end
+    if snapshot.open then
+        awards += Progression.claimMilestone(state, "openPark", config)
+    end
+    if (snapshot.slides or 0) >= 2 then
+        awards += Progression.claimMilestone(state, "secondSlide", config)
+    end
+    return awards
+end
+
+function Progression.snapshotFromPlot(plot, routeReady)
+    local snacks, palms = Progression.countCells(plot.cells)
+    return {
+        progression = plot.progression,
+        hasEntrance = plot.entrance ~= nil,
+        slides = #plot.slides,
+        snacks = snacks,
+        palms = palms,
+        open = plot.open == true,
+        routeReady = routeReady == true,
+    }
+end
+
+return Progression
+
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="6">
+        <Properties>
           <string name="Name">ShowcaseBlueprint</string>
           <string name="Source"><![CDATA[-- A repeatable demo park. This data never replaces a player's saved park.
 local Blueprint = {}
@@ -264,7 +849,7 @@ return Blueprint
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="6">
+      <Item class="ModuleScript" referent="7">
         <Properties>
           <string name="Name">SlideTrack</string>
           <string name="Source"><![CDATA[local SlideTrack = {}
@@ -390,11 +975,11 @@ return SlideTrack
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="7">
+  <Item class="ServerScriptService" referent="8">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="8">
+    <Item class="Script" referent="9">
       <Properties>
         <string name="Name">Park</string>
         <token name="RunContext">0</token>
@@ -408,6 +993,7 @@ local shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(shared:WaitForChild("Config"))
 local Grid = require(shared:WaitForChild("Grid"))
 local SlideTrack = require(shared:WaitForChild("SlideTrack"))
+local Progression = require(shared:WaitForChild("Progression"))
 
 local remotes = Instance.new("Folder")
 remotes.Name = "WataPakRemotes"
@@ -721,6 +1307,25 @@ local function reachableSlide(plot, startIndex)
     return nil, nil
 end
 
+local function parkLevel(plot)
+    return Progression.levelForXp(plot.progression.xp, Config)
+end
+
+local function progressionUnlocked(plot, kind)
+    if showcase then
+        return true
+    end
+    return Progression.isBuildUnlocked(parkLevel(plot), kind, Config)
+end
+
+local function plotSnapshot(plot)
+    return Progression.snapshotFromPlot(plot, reachableSlide(plot) ~= nil)
+end
+
+local function refreshMilestones(plot)
+    Progression.evaluateMilestones(plotSnapshot(plot), plot.progression, Config)
+end
+
 local function statusFor(plot)
     if not plot.entrance then
         return "Click PLACE ENTRANCE to add your free gate."
@@ -733,7 +1338,8 @@ local function statusFor(plot)
         return "Guests need a path and queue connected to a slide tower."
     end
     if plot.open then
-        return "Park open! Guests are heading to your slides."
+        local appeal = Progression.appeal(plotSnapshot(plot), Config)
+        return string.format("Park open! Level %d · appeal %d · guests arriving.", parkLevel(plot), appeal)
     end
     return "Ready to open! Guests will arrive right away."
 end
@@ -742,6 +1348,7 @@ local function sendState(plot, message, clearDraft)
     if not plot.player.Parent then
         return
     end
+    refreshMilestones(plot)
     local slideDetails = {}
     for _, slide in plot.slides do
         table.insert(slideDetails, {
@@ -750,6 +1357,9 @@ local function sendState(plot, message, clearDraft)
             color = slide.color,
         })
     end
+    local snapshot = plotSnapshot(plot)
+    local levelInfo = Progression.levelInfo(plot.progression.xp, Config)
+    local appeal = Progression.appeal(snapshot, Config)
     updates:FireClient(plot.player, {
         cash = plot.cash,
         riders = plot.riders,
@@ -760,6 +1370,20 @@ local function sendState(plot, message, clearDraft)
         status = statusFor(plot),
         message = message,
         clearDraft = clearDraft == true,
+        parkLevel = levelInfo.level,
+        parkXp = plot.progression.xp,
+        xpIntoLevel = levelInfo.xpIntoLevel,
+        xpForNext = levelInfo.xpForNext,
+        appeal = appeal,
+        maxSlides = showcase and Config.MaxSlides or Progression.maxSlides(levelInfo.level, Config),
+        buildUnlocks = {
+            Snack = progressionUnlocked(plot, "Snack"),
+            Palm = progressionUnlocked(plot, "Palm"),
+        },
+        goal = Progression.nextGoal(snapshot, Config),
+        upgrades = Progression.upgradeSnapshot(plot.progression, levelInfo.level, Config),
+        catalog = Progression.catalogEntries(levelInfo.level, Config),
+        ticketBonus = Progression.ticketBonus(plot.progression, Config),
     })
 end
 
@@ -773,13 +1397,27 @@ local function serialize(plot)
     for _, slide in plot.slides do
         table.insert(slides, { points = slide.points, color = slide.color })
     end
+    plot.progression.lastLogout = os.time()
     return {
-        version = 1,
+        version = 2,
         cash = plot.cash,
         riders = plot.riders,
         open = plot.open,
         cells = cells,
         slides = slides,
+        progression = (function()
+            local milestoneList = {}
+            for id in plot.progression.milestones do
+                table.insert(milestoneList, id)
+            end
+            return {
+                xp = plot.progression.xp,
+                lifetimeCash = plot.progression.lifetimeCash,
+                upgrades = plot.progression.upgrades,
+                milestones = milestoneList,
+                lastLogout = plot.progression.lastLogout,
+            }
+        end)(),
     }
 end
 
@@ -804,10 +1442,40 @@ local function save(plot)
     end
 end
 
-local function restore(plot, data)
-    if type(data) ~= "table" or data.version ~= 1 then
+local function restoreProgression(plot, data)
+    if type(data) ~= "table" then
+        plot.progression = Progression.defaultState()
         return
     end
+    if type(data.progression) == "table" then
+        plot.progression = Progression.normalizeState(data.progression)
+    elseif data.version == 1 then
+        plot.progression = Progression.migrateFromLegacy(data)
+    else
+        plot.progression = Progression.defaultState()
+    end
+end
+
+local function applyOfflineEarnings(plot)
+    if showcase or not store then
+        return
+    end
+    local payout, elapsed = Progression.offlineEarnings(plotSnapshot(plot), os.time(), Config)
+    if payout <= 0 then
+        return
+    end
+    plot.cash += payout
+    Progression.recordEarnings(plot.progression, payout, Config)
+    plot.dirty = true
+    local minutes = math.floor(elapsed / 60)
+    plot.offlineMessage = string.format("Welcome back! +$%d from %d min offline.", payout, minutes)
+end
+
+local function restore(plot, data)
+    if type(data) ~= "table" or (data.version ~= 1 and data.version ~= 2) then
+        return
+    end
+    restoreProgression(plot, data)
     if type(data.cash) == "number" and data.cash == data.cash then
         plot.cash = math.clamp(math.floor(data.cash), 0, 100000000)
     end
@@ -898,6 +1566,8 @@ local function createPlot(player, slot)
         saveEnabled = false,
         guestCount = 0,
         queueCount = 0,
+        progression = Progression.defaultState(),
+        offlineMessage = nil,
     }
     plots[player] = plot
     player:SetAttribute("PlotOriginX", originX)
@@ -933,9 +1603,11 @@ local function createPlot(player, slot)
         player:SetAttribute("SaveAvailable", false)
     end
 
+    applyOfflineEarnings(plot)
     plot.ready = true
     player:SetAttribute("ParkReady", true)
-    sendState(plot)
+    sendState(plot, plot.offlineMessage)
+    plot.offlineMessage = nil
     return plot
 end
 
@@ -961,7 +1633,8 @@ local function moveGuest(guest, destination, duration)
 end
 
 local function spawnGuest(plot)
-    if not plot.active or not plot.entrance or plot.guestCount >= 8 then
+    local maxGuests = Progression.maxGuests(plot.progression, Config)
+    if not plot.active or not plot.entrance or plot.guestCount >= maxGuests then
         return
     end
     plot.guestCount += 1
@@ -977,38 +1650,47 @@ local function spawnGuest(plot)
             bubble(guest, "How do I reach a slide?")
             task.wait(2.3)
         else
-            plot.cash += 10
+            local admission = Progression.admissionPayout(plot.progression, Config)
+            plot.cash += admission
+            Progression.recordEarnings(plot.progression, admission, Config)
             plot.dirty = true
             sendState(plot)
+            local walkSpeed = Progression.guestMoveSpeed(plot.progression, Config)
             for _, step in route do
                 if not plot.active or not guest.Parent then
                     break
                 end
-                moveGuest(guest, point(plot, step.x, step.z, 2.2), 0.31)
+                moveGuest(guest, point(plot, step.x, step.z, 2.2), math.max(0.12, 10 / walkSpeed))
             end
             if plot.active and guest.Parent and slide.model.Parent then
                 plot.queueCount += 1
                 if plot.queueCount >= 3 then
                     bubble(guest, "This line is long!")
                 end
-                task.wait(1.3 + plot.queueCount * 0.35)
+                local queueScale = Progression.queueWaitMultiplier(plot.progression, Config)
+                task.wait((1.3 + plot.queueCount * 0.35) * queueScale)
                 plot.queueCount = math.max(0, plot.queueCount - 1)
                 slide.guestRiders = (slide.guestRiders or 0) + 1
                 local positions = slidePositions(plot, slide)
-                moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), 0.5)
+                local rideSpeed = Progression.rideMoveSpeed(plot.progression, Config)
+                moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), math.max(0.12, 10 / rideSpeed))
                 for index = 2, #positions do
                     if not plot.active or not guest.Parent or not slide.model.Parent then
                         break
                     end
-                    local duration = math.max(0.08, (positions[index] - positions[index - 1]).Magnitude / 32)
+                    local duration = math.max(0.08, (positions[index] - positions[index - 1]).Magnitude / rideSpeed)
                     moveGuest(guest, positions[index] + Vector3.new(0, 2, 0), duration)
                 end
                 slide.guestRiders = math.max(0, (slide.guestRiders or 1) - 1)
                 if plot.active and guest.Parent and slide.model.Parent then
-                    plot.cash += 15
+                    local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
+                    local ridePay = Progression.ridePayout(plot.progression, Config, hadSnack)
+                    plot.cash += ridePay
                     plot.riders += 1
-                    if Grid.hasSnackByRoute(plot.cells, route) then
-                        plot.cash += 8
+                    Progression.recordEarnings(plot.progression, ridePay, Config)
+                    Progression.recordRide(plot.progression, Config)
+                    refreshMilestones(plot)
+                    if hadSnack then
                         bubble(guest, "Snack break!")
                     else
                         bubble(guest, "That was fun! I'm hungry.")
@@ -1026,7 +1708,11 @@ end
 
 local function guestLoop(plot)
     while plot.active do
-        task.wait(showcase and 1.1 or 2.4)
+        local snapshot = plotSnapshot(plot)
+        local appeal = Progression.appeal(snapshot, Config)
+        local waitTime = showcase and 1.1
+            or Progression.spawnInterval(plot.progression, Config, plot.open, appeal)
+        task.wait(waitTime)
         if plot.open then
             spawnGuest(plot)
         end
@@ -1047,6 +1733,10 @@ local function placeTile(plot, payload)
     local key = Grid.key(x, z)
     if plot.cells[key] then
         return "That space is occupied. Use Erase to change it."
+    end
+    if not progressionUnlocked(plot, kind) then
+        local need = Config.Progression.BuildUnlocks[kind] or 1
+        return string.format("Unlocks at Park Level %d. Earn XP from rides and cash.", need)
     end
     local price = Config.Prices[kind]
     if plot.cash < price then
@@ -1119,7 +1809,14 @@ local function removeTile(plot, payload)
 end
 
 local function addSlide(plot, payload)
-    if #plot.slides >= Config.MaxSlides then
+    local slideCap = showcase and Config.MaxSlides or Progression.maxSlides(parkLevel(plot), Config)
+    if #plot.slides >= slideCap then
+        if slideCap < Config.MaxSlides then
+            return string.format(
+                "Reach Park Level %d for another slide slot.",
+                Progression.nextSlideSlotLevel(slideCap, Config)
+            ), false
+        end
         return "This prototype supports up to four slides.", false
     end
     if not validateSlidePoints(payload.points) then
@@ -1284,7 +1981,26 @@ actions.OnServerEvent:Connect(function(player, payload)
         else
             plot.open = true
             plot.dirty = true
+            refreshMilestones(plot)
             message = "Gates open!"
+        end
+    elseif payload.type == "BuyUpgrade" then
+        if showcase then
+            message = "Upgrades are disabled in the showcase tour."
+        elseif type(payload.upgradeId) ~= "string" then
+            message = "Unknown upgrade."
+        else
+            local level = parkLevel(plot)
+            local ok, info = Progression.canBuyUpgrade(plot.progression, level, plot.cash, payload.upgradeId, Config)
+            if not ok then
+                message = info
+            else
+                plot.cash -= info
+                Progression.applyUpgrade(plot.progression, payload.upgradeId)
+                plot.dirty = true
+                local def = Progression.upgradeDef(Config, payload.upgradeId)
+                message = def and (def.name .. " upgraded!") or "Upgrade purchased."
+            end
         end
     else
         return
@@ -1343,7 +2059,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="9">
+    <Item class="ModuleScript" referent="10">
       <Properties>
         <string name="Name">ShowcaseScenery</string>
         <string name="Source"><![CDATA[local RunService = game:GetService("RunService")
@@ -1513,15 +2229,15 @@ return Scenery
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="10">
+  <Item class="StarterPlayer" referent="11">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="11">
+    <Item class="StarterPlayerScripts" referent="12">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="12">
+      <Item class="LocalScript" referent="13">
         <Properties>
           <string name="Name">Park</string>
           <string name="Source"><![CDATA[local Players = game:GetService("Players")
@@ -1568,7 +2284,14 @@ local hasEntrance = false
 local mobileLayout = false
 local menuOpen = true
 local catalogOpen = false
+local upgradesOpen = false
 local helpOpen = false
+local buildUnlocks = { Snack = false, Palm = false }
+local upgradeRows = {}
+local catalogLines = {}
+local currentGoal = nil
+local parkLevelDisplay = 1
+local appealDisplay = 0
 local firstLayout = true
 local draggingMap = false
 local strokeCells = nil
@@ -1648,12 +2371,18 @@ cashLabel.TextXAlignment = Enum.TextXAlignment.Right
 cashLabel.Font = Enum.Font.GothamBold
 local riderLabel = makeLabel(top, "Riders", "0 riders", UDim2.fromOffset(130, 20), UDim2.new(1, -333, 0, 43), 13, pale)
 riderLabel.TextXAlignment = Enum.TextXAlignment.Right
+local levelLabel = makeLabel(top, "Park level", "Lv 1", UDim2.fromOffset(120, 18), UDim2.new(1, -470, 0, 14), 13, pale)
+levelLabel.TextXAlignment = Enum.TextXAlignment.Right
+local appealLabel = makeLabel(top, "Appeal", "Appeal 8", UDim2.fromOffset(120, 16), UDim2.new(1, -470, 0, 38), 11, dim)
+appealLabel.TextXAlignment = Enum.TextXAlignment.Right
 local saveLabel = makeLabel(top, "Save", "", UDim2.fromOffset(160, 18), UDim2.new(1, -503, 0, 46), 11, gold)
 saveLabel.TextXAlignment = Enum.TextXAlignment.Right
 local viewButton = makeButton(top, "Mode", "EXPLORE", UDim2.fromOffset(112, 45), UDim2.new(1, -134, 0, 16), aqua)
 viewButton.TextColor3 = navy
 local toolsToggle = makeButton(gui, "Tools toggle", "TOOLS", UDim2.fromOffset(98, 38), UDim2.fromOffset(10, 87), navy)
 local catalogToggle = makeButton(gui, "Catalog toggle", "FUTURE", UDim2.fromOffset(98, 38), UDim2.new(1, -108, 0, 87), navy)
+local upgradesToggle = makeButton(gui, "Upgrades toggle", "UPGRADES", UDim2.fromOffset(98, 38), UDim2.new(1, -214, 0, 87), navy)
+upgradesToggle.Visible = false
 toolsToggle.Visible = false
 catalogToggle.Visible = false
 
@@ -1687,6 +2416,77 @@ for index, item in tools do
     button.TextXAlignment = Enum.TextXAlignment.Left
     button.TextSize = 14
     placeButtons[item[1]] = button
+end
+
+local function refreshUpgradeList(entries)
+    for _, row in upgradeRows do
+        row:Destroy()
+    end
+    table.clear(upgradeRows)
+    local y = 0
+    for _, entry in entries or {} do
+        local row = makeButton(upgradeList, entry.id, "", UDim2.new(1, -8, 0, 72), UDim2.fromOffset(4, y), navy)
+        row.TextXAlignment = Enum.TextXAlignment.Left
+        row.TextSize = 12
+        local costText = entry.nextCost and (" · BUY $" .. entry.nextCost) or " · MAXED"
+        if not entry.canBuy and entry.nextCost then
+            costText = " · NEED HIGHER PARK LEVEL"
+        end
+        row.Text = entry.name .. "  Lv " .. entry.level .. "/" .. entry.maxLevel .. costText
+            .. "\n" .. entry.description
+        row.AutoButtonColor = entry.canBuy and entry.nextCost ~= nil
+        row.BackgroundTransparency = entry.canBuy and entry.nextCost and 0 or 0.35
+        if entry.canBuy and entry.nextCost then
+            row.MouseButton1Click:Connect(function()
+                actions:FireServer({ type = "BuyUpgrade", upgradeId = entry.id })
+            end)
+        end
+        table.insert(upgradeRows, row)
+        y += 78
+    end
+    upgradeList.CanvasSize = UDim2.fromOffset(0, math.max(y, 1))
+end
+
+local function refreshCatalog(entries)
+    local lines = {}
+    for _, entry in entries or {} do
+        local icon = entry.unlocked and (entry.playable and "✓" or "◆") or "🔒"
+        table.insert(lines, icon .. "  " .. entry.name .. "\n    " .. entry.blurb)
+    end
+    futureBody.Text = #lines > 0 and table.concat(lines, "\n\n") or "Keep leveling to reveal mega attractions."
+end
+
+local function refreshGoal(goal, xpInto, xpForNext)
+    currentGoal = goal
+    if not goal then
+        goalTitle.Text = "NEXT GOAL"
+        goalDetail.Text = "Expand your park."
+        goalBarFill.Size = UDim2.fromScale(1, 1)
+        return
+    end
+    goalTitle.Text = "NEXT · " .. goal.title
+    goalDetail.Text = goal.detail or ""
+    local target = goal.target and goal.target > 0 and goal.target or 1
+    local progress = goal.progress or 0
+    if goal.id == "parkLevel" and xpForNext and xpForNext > 0 then
+        progress = xpInto or progress
+        target = xpForNext
+    end
+    local ratio = math.clamp(progress / target, 0, 1)
+    goalBarFill.Size = UDim2.fromScale(ratio, 1)
+end
+
+local function refreshBuildLocks()
+    local snackButton = placeButtons.Snack
+    local palmButton = placeButtons.Palm
+    if snackButton then
+        snackButton.Text = buildUnlocks.Snack and "Snack bar  ·  $80" or "Snack bar  ·  Lv 2"
+        snackButton.BackgroundTransparency = buildUnlocks.Snack and 0 or 0.4
+    end
+    if palmButton then
+        palmButton.Text = buildUnlocks.Palm and "Palm tree  ·  $20" or "Palm tree  ·  Lv 3"
+        palmButton.BackgroundTransparency = buildUnlocks.Palm and 0 or 0.4
+    end
 end
 
 local right = makeFrame(gui, "Slide Lab", UDim2.fromOffset(214, 282), UDim2.new(1, -226, 0, 102), navy)
@@ -1723,10 +2523,45 @@ nextPointButton.TextSize = 11
 raiseButton.TextSize = 12
 lowerButton.TextSize = 12
 
-local future = makeFrame(gui, "Future attractions", UDim2.fromOffset(214, 176), UDim2.new(1, -226, 0, 394), navy)
+local future = makeFrame(gui, "Future attractions", UDim2.fromOffset(214, 220), UDim2.new(1, -226, 0, 394), navy)
 makeLabel(future, "Heading", "THE NEXT BIG THINGS", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
-makeLabel(future, "Content", "🔒  Wave pool\n🔒  Lazy river\n🔒  Water show\n\nComing after the slide builder.",
-    UDim2.new(1, -28, 1, -44), UDim2.fromOffset(14, 42), 14, dim)
+local futureBody = makeLabel(future, "Content", "Loading unlock roadmap…",
+    UDim2.new(1, -28, 1, -44), UDim2.fromOffset(14, 42), 13, dim)
+
+local upgradesPanel = makeFrame(gui, "Park upgrades", UDim2.fromOffset(214, 280), UDim2.new(1, -226, 0, 394), navy)
+makeLabel(upgradesPanel, "Heading", "PARK UPGRADES", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
+makeLabel(upgradesPanel, "Hint", "Cash upgrades · server validates every purchase.",
+    UDim2.new(1, -28, 0, 22), UDim2.fromOffset(14, 34), 11, dim)
+local upgradeList = Instance.new("ScrollingFrame")
+upgradeList.Name = "Upgrade list"
+upgradeList.Size = UDim2.new(1, -20, 1, -58)
+upgradeList.Position = UDim2.fromOffset(10, 58)
+upgradeList.BackgroundTransparency = 1
+upgradeList.BorderSizePixel = 0
+upgradeList.ScrollBarThickness = 4
+upgradeList.CanvasSize = UDim2.fromOffset(0, 0)
+upgradeList.Parent = upgradesPanel
+
+local goalStrip = makeFrame(gui, "Goal strip", UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 92), panelColor)
+local goalTitle = makeLabel(goalStrip, "Goal title", "NEXT GOAL", UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, 6), 13, gold)
+goalTitle.Font = Enum.Font.GothamBold
+local goalDetail = makeLabel(goalStrip, "Goal detail", "Build your entrance on the boardwalk.",
+    UDim2.new(1, -24, 0, 18), UDim2.fromOffset(12, 26), 11, pale)
+local goalBarBack = Instance.new("Frame")
+goalBarBack.Name = "Goal progress back"
+goalBarBack.Size = UDim2.new(1, -24, 0, 6)
+goalBarBack.Position = UDim2.new(0, 12, 1, -10)
+goalBarBack.BackgroundColor3 = navy
+goalBarBack.BorderSizePixel = 0
+goalBarBack.Parent = goalStrip
+rounded(goalBarBack, 3)
+local goalBarFill = Instance.new("Frame")
+goalBarFill.Name = "Goal progress fill"
+goalBarFill.Size = UDim2.fromScale(0.35, 1)
+goalBarFill.BackgroundColor3 = aqua
+goalBarFill.BorderSizePixel = 0
+goalBarFill.Parent = goalBarBack
+rounded(goalBarFill, 3)
 
 local bottom = makeFrame(gui, "Status bar", UDim2.new(1, -24, 0, 76), UDim2.new(0, 12, 1, -88), navy)
 local statusLabel = makeLabel(bottom, "Status", "Loading your park…", UDim2.new(1, -230, 0, 28),
@@ -1990,29 +2825,35 @@ local function refreshPanels()
     returnTourButton.Visible = showcaseMode and not showcaseTour and not rideActive
     top.Visible = not showcaseTour
     bottom.Visible = not showcaseTour
+    goalStrip.Visible = not showcaseTour and buildMode
     if showcaseTour or not buildMode then
         left.Visible = false
         right.Visible = false
         future.Visible = false
+        upgradesPanel.Visible = false
         toolsToggle.Visible = false
         catalogToggle.Visible = false
+        upgradesToggle.Visible = false
         cameraBar.Visible = false
         helpPanel.Visible = false
         return
     end
     toolsToggle.Visible = true
     catalogToggle.Visible = true
+    upgradesToggle.Visible = true
     cameraBar.Visible = true
     helpPanel.Visible = helpOpen
     if mobileLayout then
-        left.Visible = menuOpen and not helpOpen
-        right.Visible = not helpOpen and not menuOpen and not catalogOpen
+        left.Visible = menuOpen and not helpOpen and not upgradesOpen
+        right.Visible = not helpOpen and not menuOpen and not catalogOpen and not upgradesOpen
             and (currentTool == "Slide" or currentTool == "Recolor")
-        future.Visible = catalogOpen and not helpOpen
+        future.Visible = catalogOpen and not helpOpen and not upgradesOpen
+        upgradesPanel.Visible = upgradesOpen and not helpOpen
     else
-        left.Visible = menuOpen
-        right.Visible = not catalogOpen and (currentTool == "Slide" or currentTool == "Recolor")
-        future.Visible = catalogOpen
+        left.Visible = menuOpen and not upgradesOpen
+        right.Visible = not catalogOpen and not upgradesOpen and (currentTool == "Slide" or currentTool == "Recolor")
+        future.Visible = catalogOpen and not upgradesOpen
+        upgradesPanel.Visible = upgradesOpen
     end
 end
 
@@ -2045,6 +2886,8 @@ local function applyLayout()
         cashLabel.Size = UDim2.fromOffset(90, 29)
         cashLabel.TextSize = 17
         riderLabel.Visible = false
+        levelLabel.Visible = false
+        appealLabel.Visible = false
         saveLabel.Visible = false
         viewButton.Position = UDim2.new(1, -102, 0, 16)
         viewButton.Size = UDim2.fromOffset(90, 42)
@@ -2110,6 +2953,8 @@ local function applyLayout()
         cashLabel.Size = UDim2.fromOffset(130, 29)
         cashLabel.TextSize = 20
         riderLabel.Visible = true
+        levelLabel.Visible = true
+        appealLabel.Visible = true
         saveLabel.Visible = true
         viewButton.Position = UDim2.new(1, -134, 0, 16)
         viewButton.Size = UDim2.fromOffset(112, 45)
@@ -2225,6 +3070,17 @@ end)
 
 catalogToggle.MouseButton1Click:Connect(function()
     catalogOpen = not catalogOpen
+    upgradesOpen = false
+    menuOpen = false
+    if mobileLayout then
+        setHelpOpen(false)
+    end
+    refreshPanels()
+end)
+
+upgradesToggle.MouseButton1Click:Connect(function()
+    upgradesOpen = not upgradesOpen
+    catalogOpen = false
     menuOpen = false
     if mobileLayout then
         setHelpOpen(false)
@@ -2595,6 +3451,22 @@ updates.OnClientEvent:Connect(function(state)
     end
     cashLabel.Text = "$" .. tostring(state.cash or 0)
     riderLabel.Text = tostring(state.riders or 0) .. " riders"
+    parkLevelDisplay = state.parkLevel or 1
+    appealDisplay = state.appeal or 0
+    if (state.xpForNext or 0) > 0 then
+        levelLabel.Text = string.format("Lv %d · %d/%d XP", parkLevelDisplay, state.xpIntoLevel or 0, state.xpForNext)
+    else
+        levelLabel.Text = "Lv " .. parkLevelDisplay .. " · MAX"
+    end
+    appealLabel.Text = "Appeal " .. tostring(appealDisplay)
+    if type(state.buildUnlocks) == "table" then
+        buildUnlocks.Snack = state.buildUnlocks.Snack == true
+        buildUnlocks.Palm = state.buildUnlocks.Palm == true
+        refreshBuildLocks()
+    end
+    refreshGoal(state.goal, state.xpIntoLevel, state.xpForNext)
+    refreshUpgradeList(state.upgrades)
+    refreshCatalog(state.catalog)
     tourStats.Text = "WATAPAK · " .. tostring(state.slides or 0) .. " slides · " .. tostring(state.riders or 0) .. " rides completed · gates " .. (state.open and "open" or "closed")
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true

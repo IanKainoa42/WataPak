@@ -42,7 +42,14 @@ local hasEntrance = false
 local mobileLayout = false
 local menuOpen = true
 local catalogOpen = false
+local upgradesOpen = false
 local helpOpen = false
+local buildUnlocks = { Snack = false, Palm = false }
+local upgradeRows = {}
+local catalogLines = {}
+local currentGoal = nil
+local parkLevelDisplay = 1
+local appealDisplay = 0
 local firstLayout = true
 local draggingMap = false
 local strokeCells = nil
@@ -122,12 +129,18 @@ cashLabel.TextXAlignment = Enum.TextXAlignment.Right
 cashLabel.Font = Enum.Font.GothamBold
 local riderLabel = makeLabel(top, "Riders", "0 riders", UDim2.fromOffset(130, 20), UDim2.new(1, -333, 0, 43), 13, pale)
 riderLabel.TextXAlignment = Enum.TextXAlignment.Right
+local levelLabel = makeLabel(top, "Park level", "Lv 1", UDim2.fromOffset(120, 18), UDim2.new(1, -470, 0, 14), 13, pale)
+levelLabel.TextXAlignment = Enum.TextXAlignment.Right
+local appealLabel = makeLabel(top, "Appeal", "Appeal 8", UDim2.fromOffset(120, 16), UDim2.new(1, -470, 0, 38), 11, dim)
+appealLabel.TextXAlignment = Enum.TextXAlignment.Right
 local saveLabel = makeLabel(top, "Save", "", UDim2.fromOffset(160, 18), UDim2.new(1, -503, 0, 46), 11, gold)
 saveLabel.TextXAlignment = Enum.TextXAlignment.Right
 local viewButton = makeButton(top, "Mode", "EXPLORE", UDim2.fromOffset(112, 45), UDim2.new(1, -134, 0, 16), aqua)
 viewButton.TextColor3 = navy
 local toolsToggle = makeButton(gui, "Tools toggle", "TOOLS", UDim2.fromOffset(98, 38), UDim2.fromOffset(10, 87), navy)
 local catalogToggle = makeButton(gui, "Catalog toggle", "FUTURE", UDim2.fromOffset(98, 38), UDim2.new(1, -108, 0, 87), navy)
+local upgradesToggle = makeButton(gui, "Upgrades toggle", "UPGRADES", UDim2.fromOffset(98, 38), UDim2.new(1, -214, 0, 87), navy)
+upgradesToggle.Visible = false
 toolsToggle.Visible = false
 catalogToggle.Visible = false
 
@@ -161,6 +174,77 @@ for index, item in tools do
     button.TextXAlignment = Enum.TextXAlignment.Left
     button.TextSize = 14
     placeButtons[item[1]] = button
+end
+
+local function refreshUpgradeList(entries)
+    for _, row in upgradeRows do
+        row:Destroy()
+    end
+    table.clear(upgradeRows)
+    local y = 0
+    for _, entry in entries or {} do
+        local row = makeButton(upgradeList, entry.id, "", UDim2.new(1, -8, 0, 72), UDim2.fromOffset(4, y), navy)
+        row.TextXAlignment = Enum.TextXAlignment.Left
+        row.TextSize = 12
+        local costText = entry.nextCost and (" · BUY $" .. entry.nextCost) or " · MAXED"
+        if not entry.canBuy and entry.nextCost then
+            costText = " · NEED HIGHER PARK LEVEL"
+        end
+        row.Text = entry.name .. "  Lv " .. entry.level .. "/" .. entry.maxLevel .. costText
+            .. "\n" .. entry.description
+        row.AutoButtonColor = entry.canBuy and entry.nextCost ~= nil
+        row.BackgroundTransparency = entry.canBuy and entry.nextCost and 0 or 0.35
+        if entry.canBuy and entry.nextCost then
+            row.MouseButton1Click:Connect(function()
+                actions:FireServer({ type = "BuyUpgrade", upgradeId = entry.id })
+            end)
+        end
+        table.insert(upgradeRows, row)
+        y += 78
+    end
+    upgradeList.CanvasSize = UDim2.fromOffset(0, math.max(y, 1))
+end
+
+local function refreshCatalog(entries)
+    local lines = {}
+    for _, entry in entries or {} do
+        local icon = entry.unlocked and (entry.playable and "✓" or "◆") or "🔒"
+        table.insert(lines, icon .. "  " .. entry.name .. "\n    " .. entry.blurb)
+    end
+    futureBody.Text = #lines > 0 and table.concat(lines, "\n\n") or "Keep leveling to reveal mega attractions."
+end
+
+local function refreshGoal(goal, xpInto, xpForNext)
+    currentGoal = goal
+    if not goal then
+        goalTitle.Text = "NEXT GOAL"
+        goalDetail.Text = "Expand your park."
+        goalBarFill.Size = UDim2.fromScale(1, 1)
+        return
+    end
+    goalTitle.Text = "NEXT · " .. goal.title
+    goalDetail.Text = goal.detail or ""
+    local target = goal.target and goal.target > 0 and goal.target or 1
+    local progress = goal.progress or 0
+    if goal.id == "parkLevel" and xpForNext and xpForNext > 0 then
+        progress = xpInto or progress
+        target = xpForNext
+    end
+    local ratio = math.clamp(progress / target, 0, 1)
+    goalBarFill.Size = UDim2.fromScale(ratio, 1)
+end
+
+local function refreshBuildLocks()
+    local snackButton = placeButtons.Snack
+    local palmButton = placeButtons.Palm
+    if snackButton then
+        snackButton.Text = buildUnlocks.Snack and "Snack bar  ·  $80" or "Snack bar  ·  Lv 2"
+        snackButton.BackgroundTransparency = buildUnlocks.Snack and 0 or 0.4
+    end
+    if palmButton then
+        palmButton.Text = buildUnlocks.Palm and "Palm tree  ·  $20" or "Palm tree  ·  Lv 3"
+        palmButton.BackgroundTransparency = buildUnlocks.Palm and 0 or 0.4
+    end
 end
 
 local right = makeFrame(gui, "Slide Lab", UDim2.fromOffset(214, 282), UDim2.new(1, -226, 0, 102), navy)
@@ -197,10 +281,45 @@ nextPointButton.TextSize = 11
 raiseButton.TextSize = 12
 lowerButton.TextSize = 12
 
-local future = makeFrame(gui, "Future attractions", UDim2.fromOffset(214, 176), UDim2.new(1, -226, 0, 394), navy)
+local future = makeFrame(gui, "Future attractions", UDim2.fromOffset(214, 220), UDim2.new(1, -226, 0, 394), navy)
 makeLabel(future, "Heading", "THE NEXT BIG THINGS", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
-makeLabel(future, "Content", "🔒  Wave pool\n🔒  Lazy river\n🔒  Water show\n\nComing after the slide builder.",
-    UDim2.new(1, -28, 1, -44), UDim2.fromOffset(14, 42), 14, dim)
+local futureBody = makeLabel(future, "Content", "Loading unlock roadmap…",
+    UDim2.new(1, -28, 1, -44), UDim2.fromOffset(14, 42), 13, dim)
+
+local upgradesPanel = makeFrame(gui, "Park upgrades", UDim2.fromOffset(214, 280), UDim2.new(1, -226, 0, 394), navy)
+makeLabel(upgradesPanel, "Heading", "PARK UPGRADES", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
+makeLabel(upgradesPanel, "Hint", "Cash upgrades · server validates every purchase.",
+    UDim2.new(1, -28, 0, 22), UDim2.fromOffset(14, 34), 11, dim)
+local upgradeList = Instance.new("ScrollingFrame")
+upgradeList.Name = "Upgrade list"
+upgradeList.Size = UDim2.new(1, -20, 1, -58)
+upgradeList.Position = UDim2.fromOffset(10, 58)
+upgradeList.BackgroundTransparency = 1
+upgradeList.BorderSizePixel = 0
+upgradeList.ScrollBarThickness = 4
+upgradeList.CanvasSize = UDim2.fromOffset(0, 0)
+upgradeList.Parent = upgradesPanel
+
+local goalStrip = makeFrame(gui, "Goal strip", UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 92), panelColor)
+local goalTitle = makeLabel(goalStrip, "Goal title", "NEXT GOAL", UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, 6), 13, gold)
+goalTitle.Font = Enum.Font.GothamBold
+local goalDetail = makeLabel(goalStrip, "Goal detail", "Build your entrance on the boardwalk.",
+    UDim2.new(1, -24, 0, 18), UDim2.fromOffset(12, 26), 11, pale)
+local goalBarBack = Instance.new("Frame")
+goalBarBack.Name = "Goal progress back"
+goalBarBack.Size = UDim2.new(1, -24, 0, 6)
+goalBarBack.Position = UDim2.new(0, 12, 1, -10)
+goalBarBack.BackgroundColor3 = navy
+goalBarBack.BorderSizePixel = 0
+goalBarBack.Parent = goalStrip
+rounded(goalBarBack, 3)
+local goalBarFill = Instance.new("Frame")
+goalBarFill.Name = "Goal progress fill"
+goalBarFill.Size = UDim2.fromScale(0.35, 1)
+goalBarFill.BackgroundColor3 = aqua
+goalBarFill.BorderSizePixel = 0
+goalBarFill.Parent = goalBarBack
+rounded(goalBarFill, 3)
 
 local bottom = makeFrame(gui, "Status bar", UDim2.new(1, -24, 0, 76), UDim2.new(0, 12, 1, -88), navy)
 local statusLabel = makeLabel(bottom, "Status", "Loading your park…", UDim2.new(1, -230, 0, 28),
@@ -464,29 +583,35 @@ local function refreshPanels()
     returnTourButton.Visible = showcaseMode and not showcaseTour and not rideActive
     top.Visible = not showcaseTour
     bottom.Visible = not showcaseTour
+    goalStrip.Visible = not showcaseTour and buildMode
     if showcaseTour or not buildMode then
         left.Visible = false
         right.Visible = false
         future.Visible = false
+        upgradesPanel.Visible = false
         toolsToggle.Visible = false
         catalogToggle.Visible = false
+        upgradesToggle.Visible = false
         cameraBar.Visible = false
         helpPanel.Visible = false
         return
     end
     toolsToggle.Visible = true
     catalogToggle.Visible = true
+    upgradesToggle.Visible = true
     cameraBar.Visible = true
     helpPanel.Visible = helpOpen
     if mobileLayout then
-        left.Visible = menuOpen and not helpOpen
-        right.Visible = not helpOpen and not menuOpen and not catalogOpen
+        left.Visible = menuOpen and not helpOpen and not upgradesOpen
+        right.Visible = not helpOpen and not menuOpen and not catalogOpen and not upgradesOpen
             and (currentTool == "Slide" or currentTool == "Recolor")
-        future.Visible = catalogOpen and not helpOpen
+        future.Visible = catalogOpen and not helpOpen and not upgradesOpen
+        upgradesPanel.Visible = upgradesOpen and not helpOpen
     else
-        left.Visible = menuOpen
-        right.Visible = not catalogOpen and (currentTool == "Slide" or currentTool == "Recolor")
-        future.Visible = catalogOpen
+        left.Visible = menuOpen and not upgradesOpen
+        right.Visible = not catalogOpen and not upgradesOpen and (currentTool == "Slide" or currentTool == "Recolor")
+        future.Visible = catalogOpen and not upgradesOpen
+        upgradesPanel.Visible = upgradesOpen
     end
 end
 
@@ -519,6 +644,8 @@ local function applyLayout()
         cashLabel.Size = UDim2.fromOffset(90, 29)
         cashLabel.TextSize = 17
         riderLabel.Visible = false
+        levelLabel.Visible = false
+        appealLabel.Visible = false
         saveLabel.Visible = false
         viewButton.Position = UDim2.new(1, -102, 0, 16)
         viewButton.Size = UDim2.fromOffset(90, 42)
@@ -584,6 +711,8 @@ local function applyLayout()
         cashLabel.Size = UDim2.fromOffset(130, 29)
         cashLabel.TextSize = 20
         riderLabel.Visible = true
+        levelLabel.Visible = true
+        appealLabel.Visible = true
         saveLabel.Visible = true
         viewButton.Position = UDim2.new(1, -134, 0, 16)
         viewButton.Size = UDim2.fromOffset(112, 45)
@@ -699,6 +828,17 @@ end)
 
 catalogToggle.MouseButton1Click:Connect(function()
     catalogOpen = not catalogOpen
+    upgradesOpen = false
+    menuOpen = false
+    if mobileLayout then
+        setHelpOpen(false)
+    end
+    refreshPanels()
+end)
+
+upgradesToggle.MouseButton1Click:Connect(function()
+    upgradesOpen = not upgradesOpen
+    catalogOpen = false
     menuOpen = false
     if mobileLayout then
         setHelpOpen(false)
@@ -1069,6 +1209,22 @@ updates.OnClientEvent:Connect(function(state)
     end
     cashLabel.Text = "$" .. tostring(state.cash or 0)
     riderLabel.Text = tostring(state.riders or 0) .. " riders"
+    parkLevelDisplay = state.parkLevel or 1
+    appealDisplay = state.appeal or 0
+    if (state.xpForNext or 0) > 0 then
+        levelLabel.Text = string.format("Lv %d · %d/%d XP", parkLevelDisplay, state.xpIntoLevel or 0, state.xpForNext)
+    else
+        levelLabel.Text = "Lv " .. parkLevelDisplay .. " · MAX"
+    end
+    appealLabel.Text = "Appeal " .. tostring(appealDisplay)
+    if type(state.buildUnlocks) == "table" then
+        buildUnlocks.Snack = state.buildUnlocks.Snack == true
+        buildUnlocks.Palm = state.buildUnlocks.Palm == true
+        refreshBuildLocks()
+    end
+    refreshGoal(state.goal, state.xpIntoLevel, state.xpForNext)
+    refreshUpgradeList(state.upgrades)
+    refreshCatalog(state.catalog)
     tourStats.Text = "WATAPAK · " .. tostring(state.slides or 0) .. " slides · " .. tostring(state.riders or 0) .. " rides completed · gates " .. (state.open and "open" or "closed")
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true
