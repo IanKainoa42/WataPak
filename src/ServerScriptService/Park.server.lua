@@ -9,6 +9,7 @@ local Config = require(shared:WaitForChild("Config"))
 local Grid = require(shared:WaitForChild("Grid"))
 local SlideTrack = require(shared:WaitForChild("SlideTrack"))
 local Progression = require(shared:WaitForChild("Progression"))
+local LazyRiver = require(shared:WaitForChild("LazyRiver"))
 
 local remotes = Instance.new("Folder")
 remotes.Name = "WataPakRemotes"
@@ -274,6 +275,46 @@ local function renderSlide(plot, slide)
         CFrame.new(finish.X, 0.25, finish.Z), Color3.fromRGB(42, 183, 226), Enum.Material.Glass)
     pool.Transparency = 0.18
     pool:SetAttribute("SlideId", slide.id)
+    pool:SetAttribute("SplashAnchor", true)
+end
+
+local function renderRiver(plot, river)
+    local model = Instance.new("Model")
+    model.Name = "Lazy river " .. river.id
+    model:SetAttribute("RiverId", river.id)
+    model.Parent = plot.builds
+    river.model = model
+
+    local color = paletteColor(river.color)
+    local waterColor = Color3.fromRGB(38, 188, 218)
+    local samples = LazyRiver.sampleLoop(river.points, Config.CellSize, Config.LazyRiver.CurveSteps, Config)
+    for index = 2, #samples do
+        local a = samples[index - 1]
+        local b = samples[index]
+        local worldA = point(plot, a.x, a.z, 0.35)
+        local worldB = point(plot, b.x, b.z, 0.35)
+        local length = (worldB - worldA).Magnitude
+        local segment = part(model, "River water", Vector3.new(6.4, 0.42, length + 0.35),
+            CFrame.lookAt((worldA + worldB) / 2, worldB), waterColor, Enum.Material.Glass)
+        segment.Transparency = 0.22
+        segment:SetAttribute("RiverId", river.id)
+    end
+
+    local load = river.points[1]
+    local loadCenter = point(plot, load.x, load.z, 0.55)
+    local pad = part(model, "River load", Vector3.new(7, 0.55, 7), CFrame.new(loadCenter), color)
+    pad:SetAttribute("RiverId", river.id)
+    label(pad, "LAZY RIVER", 130, 34)
+
+    for pointIndex, node in river.points do
+        local marker = part(model, "River marker", Vector3.new(1.2, 0.35, 1.2),
+            CFrame.new(point(plot, node.x, node.z, 0.45)), Color3.fromRGB(255, 230, 170))
+        marker.CanCollide = false
+        marker:SetAttribute("RiverId", river.id)
+        if pointIndex == 1 then
+            marker.Color = Color3.fromRGB(255, 207, 101)
+        end
+    end
 end
 
 local function validateSlidePoints(points)
@@ -311,6 +352,35 @@ local function copySlidePoints(points)
     return clean
 end
 
+local function copyRiverPoints(points)
+    local clean = {}
+    for index = 1, #points do
+        clean[index] = { x = points[index].x, z = points[index].z }
+    end
+    return clean
+end
+
+local function validateRiverPoints(points)
+    return LazyRiver.validatePoints(points, Config)
+end
+
+local function riverWorldPositions(plot, river)
+    local positions = {}
+    local samples = LazyRiver.sampleLoop(river.points, Config.CellSize, Config.LazyRiver.CurveSteps, Config)
+    for _, sample in samples do
+        table.insert(positions, point(plot, sample.x, sample.z, 1.15))
+    end
+    return positions
+end
+
+local function queueFeel(plot, effect)
+    if type(effect) ~= "table" then
+        return
+    end
+    plot.pendingFeel = plot.pendingFeel or {}
+    table.insert(plot.pendingFeel, effect)
+end
+
 local function reachableSlide(plot, startIndex)
     for offset = 0, #plot.slides - 1 do
         local slide = plot.slides[((startIndex or 1) - 1 + offset) % #plot.slides + 1]
@@ -320,6 +390,42 @@ local function reachableSlide(plot, startIndex)
         end
     end
     return nil, nil
+end
+
+local function reachableRiver(plot, startIndex)
+    for offset = 0, #plot.rivers - 1 do
+        local river = plot.rivers[((startIndex or 1) - 1 + offset) % #plot.rivers + 1]
+        local load = LazyRiver.loadCell(river.points)
+        local route = load and Grid.routeToSlide(plot.cells, plot.entrance, load, Config) or nil
+        if route then
+            return river, route
+        end
+    end
+    return nil, nil
+end
+
+local function parkHasReadyAttraction(plot)
+    return reachableSlide(plot) ~= nil or reachableRiver(plot) ~= nil
+end
+
+local function pickReachableAttraction(plot)
+    local options = {}
+    for offset = 0, #plot.slides - 1 do
+        local slide, route = reachableSlide(plot, offset + 1)
+        if slide and route then
+            table.insert(options, { kind = "slide", slide = slide, route = route })
+        end
+    end
+    for offset = 0, #plot.rivers - 1 do
+        local river, route = reachableRiver(plot, offset + 1)
+        if river and route then
+            table.insert(options, { kind = "river", river = river, route = route })
+        end
+    end
+    if #options == 0 then
+        return nil
+    end
+    return options[math.random(1, #options)]
 end
 
 local function parkLevel(plot)
@@ -334,7 +440,7 @@ local function progressionUnlocked(plot, kind)
 end
 
 local function plotSnapshot(plot)
-    return Progression.snapshotFromPlot(plot, reachableSlide(plot) ~= nil)
+    return Progression.snapshotFromPlot(plot, parkHasReadyAttraction(plot))
 end
 
 local function refreshMilestones(plot)
@@ -345,12 +451,11 @@ local function statusFor(plot)
     if not plot.entrance then
         return "Click PLACE ENTRANCE to add your free gate."
     end
-    if #plot.slides == 0 then
-        return "Build a slide. Then connect a queue to its tower."
+    if #plot.slides == 0 and #plot.rivers == 0 then
+        return "Build a slide or lazy river, then connect a queue."
     end
-    local slide = reachableSlide(plot)
-    if not slide then
-        return "Guests need a path and queue connected to a slide tower."
+    if not parkHasReadyAttraction(plot) then
+        return "Guests need a path and queue to a slide tower or river load."
     end
     if plot.open then
         local appeal = Progression.appeal(plotSnapshot(plot), Config)
@@ -372,15 +477,31 @@ local function sendState(plot, message, clearDraft)
             color = slide.color,
         })
     end
+    local riverDetails = {}
+    for _, river in plot.rivers do
+        table.insert(riverDetails, {
+            id = river.id,
+            points = river.points,
+            color = river.color,
+        })
+    end
     local snapshot = plotSnapshot(plot)
     local levelInfo = Progression.levelInfo(plot.progression.xp, Config)
     local appeal = Progression.appeal(snapshot, Config)
+    if plot.lastSentLevel and levelInfo.level > plot.lastSentLevel then
+        queueFeel(plot, { kind = "LevelUp", level = levelInfo.level })
+    end
+    plot.lastSentLevel = levelInfo.level
+    local feel = plot.pendingFeel or {}
+    plot.pendingFeel = {}
     updates:FireClient(plot.player, {
         cash = plot.cash,
         riders = plot.riders,
         open = plot.open,
         slides = #plot.slides,
+        rivers = #plot.rivers,
         slideDetails = slideDetails,
+        riverDetails = riverDetails,
         hasEntrance = plot.entrance ~= nil,
         status = statusFor(plot),
         message = message,
@@ -394,7 +515,9 @@ local function sendState(plot, message, clearDraft)
         buildUnlocks = {
             Snack = progressionUnlocked(plot, "Snack"),
             Palm = progressionUnlocked(plot, "Palm"),
+            LazyRiver = progressionUnlocked(plot, "LazyRiver"),
         },
+        feel = feel,
         goal = Progression.nextGoal(snapshot, Config),
         upgrades = Progression.upgradeSnapshot(plot.progression, levelInfo.level, Config),
         catalog = Progression.catalogEntries(levelInfo.level, Config),
@@ -412,14 +535,19 @@ local function serialize(plot)
     for _, slide in plot.slides do
         table.insert(slides, { points = slide.points, color = slide.color })
     end
+    local rivers = {}
+    for _, river in plot.rivers do
+        table.insert(rivers, { points = river.points, color = river.color })
+    end
     plot.progression.lastLogout = os.time()
     return {
-        version = 2,
+        version = 3,
         cash = plot.cash,
         riders = plot.riders,
         open = plot.open,
         cells = cells,
         slides = slides,
+        rivers = rivers,
         progression = (function()
             local milestoneList = {}
             for id in plot.progression.milestones do
@@ -487,7 +615,7 @@ local function applyOfflineEarnings(plot)
 end
 
 local function restore(plot, data)
-    if type(data) ~= "table" or (data.version ~= 1 and data.version ~= 2) then
+    if type(data) ~= "table" or (data.version ~= 1 and data.version ~= 2 and data.version ~= 3) then
         return
     end
     restoreProgression(plot, data)
@@ -529,7 +657,22 @@ local function restore(plot, data)
             end
         end
     end
-    plot.open = data.open == true and reachableSlide(plot) ~= nil
+    if type(data.rivers) == "table" then
+        for _, entry in data.rivers do
+            if type(entry) == "table" and validateRiverPoints(entry.points)
+                and #plot.rivers < Config.LazyRiver.MaxPerPlot then
+                local river = {
+                    id = plot.nextRiverId,
+                    points = copyRiverPoints(entry.points),
+                    color = Config.Palette[entry.color] and entry.color or 1,
+                }
+                plot.nextRiverId += 1
+                table.insert(plot.rivers, river)
+                renderRiver(plot, river)
+            end
+        end
+    end
+    plot.open = data.open == true and parkHasReadyAttraction(plot)
 end
 
 local function allocateSlot()
@@ -571,7 +714,9 @@ local function createPlot(player, slot)
         cellCoords = {},
         entrance = nil,
         slides = {},
+        rivers = {},
         nextSlideId = 1,
+        nextRiverId = 1,
         cash = Config.StartCash,
         riders = 0,
         open = false,
@@ -583,6 +728,8 @@ local function createPlot(player, slot)
         queueCount = 0,
         progression = Progression.defaultState(),
         offlineMessage = nil,
+        pendingFeel = {},
+        lastSentLevel = nil,
     }
     plots[player] = plot
     player:SetAttribute("PlotOriginX", originX)
@@ -660,14 +807,16 @@ local function spawnGuest(plot)
             Color3.fromHSV(math.random(), 0.55, 0.97))
         guest.Shape = Enum.PartType.Ball
         guest.CanCollide = false
-        local slide, route = reachableSlide(plot, showcase and #plot.slides > 0 and math.random(1, #plot.slides) or 1)
-        if not slide or not route then
-            bubble(guest, "How do I reach a slide?")
+        local choice = pickReachableAttraction(plot)
+        if not choice then
+            bubble(guest, "Where's the queue?")
             task.wait(2.3)
         else
+            local route = choice.route
             local admission = Progression.admissionPayout(plot.progression, Config)
             plot.cash += admission
             Progression.recordEarnings(plot.progression, admission, Config)
+            queueFeel(plot, { kind = "CashPop", amount = admission, x = entrance.x, z = entrance.z })
             plot.dirty = true
             sendState(plot)
             local walkSpeed = Progression.guestMoveSpeed(plot.progression, Config)
@@ -677,43 +826,89 @@ local function spawnGuest(plot)
                 end
                 moveGuest(guest, point(plot, step.x, step.z, 2.2), math.max(0.12, 10 / walkSpeed))
             end
-            if plot.active and guest.Parent and slide.model.Parent then
-                plot.queueCount += 1
-                if plot.queueCount >= 3 then
-                    bubble(guest, "This line is long!")
-                end
-                local queueScale = Progression.queueWaitMultiplier(plot.progression, Config)
-                task.wait((1.3 + plot.queueCount * 0.35) * queueScale)
-                plot.queueCount = math.max(0, plot.queueCount - 1)
-                slide.guestRiders = (slide.guestRiders or 0) + 1
-                local positions = slidePositions(plot, slide)
-                local rideSpeed = Progression.rideMoveSpeed(plot.progression, Config)
-                moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), math.max(0.12, 10 / rideSpeed))
-                for index = 2, #positions do
-                    if not plot.active or not guest.Parent or not slide.model.Parent then
-                        break
+            if plot.active and guest.Parent then
+            plot.queueCount += 1
+            if plot.queueCount >= 3 then
+                bubble(guest, "This line is long!")
+            end
+            local queueScale = Progression.queueWaitMultiplier(plot.progression, Config)
+            task.wait((1.3 + plot.queueCount * 0.35) * queueScale)
+            plot.queueCount = math.max(0, plot.queueCount - 1)
+
+            if choice.kind == "slide" then
+                local slide = choice.slide
+                if slide.model and slide.model.Parent then
+                    slide.guestRiders = (slide.guestRiders or 0) + 1
+                    local positions = slidePositions(plot, slide)
+                    local rideSpeed = Progression.rideMoveSpeed(plot.progression, Config)
+                    moveGuest(guest, positions[1] + Vector3.new(0, 2, 0), math.max(0.12, 10 / rideSpeed))
+                    for index = 2, #positions do
+                        if not plot.active or not guest.Parent or not slide.model.Parent then
+                            break
+                        end
+                        local duration = math.max(0.08, (positions[index] - positions[index - 1]).Magnitude / rideSpeed)
+                        moveGuest(guest, positions[index] + Vector3.new(0, 2, 0), duration)
                     end
-                    local duration = math.max(0.08, (positions[index] - positions[index - 1]).Magnitude / rideSpeed)
-                    moveGuest(guest, positions[index] + Vector3.new(0, 2, 0), duration)
-                end
-                slide.guestRiders = math.max(0, (slide.guestRiders or 1) - 1)
-                if plot.active and guest.Parent and slide.model.Parent then
-                    local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
-                    local ridePay = Progression.ridePayout(plot.progression, Config, hadSnack)
-                    plot.cash += ridePay
-                    plot.riders += 1
-                    Progression.recordEarnings(plot.progression, ridePay, Config)
-                    Progression.recordRide(plot.progression, Config)
-                    refreshMilestones(plot)
-                    if hadSnack then
-                        bubble(guest, "Snack break!")
-                    else
-                        bubble(guest, "That was fun! I'm hungry.")
+                    slide.guestRiders = math.max(0, (slide.guestRiders or 1) - 1)
+                    if plot.active and guest.Parent and slide.model.Parent then
+                        local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
+                        local ridePay = Progression.ridePayout(plot.progression, Config, hadSnack)
+                        plot.cash += ridePay
+                        plot.riders += 1
+                        Progression.recordEarnings(plot.progression, ridePay, Config)
+                        Progression.recordRide(plot.progression, Config)
+                        refreshMilestones(plot)
+                        local finish = slide.points[#slide.points]
+                        queueFeel(plot, { kind = "Splash", x = finish.x, z = finish.z })
+                        queueFeel(plot, { kind = "CashPop", amount = ridePay, x = finish.x, z = finish.z })
+                        bubble(guest, hadSnack and "Snack break!" or "Woohoo!")
+                        plot.dirty = true
+                        sendState(plot)
+                        task.wait(2)
                     end
-                    plot.dirty = true
-                    sendState(plot)
-                    task.wait(2)
                 end
+            elseif choice.kind == "river" then
+                local river = choice.river
+                if river.model and river.model.Parent then
+                    river.guestRiders = (river.guestRiders or 0) + 1
+                    local positions = riverWorldPositions(plot, river)
+                    local floatSpeed = Progression.riverFloatSpeed(plot.progression, Config)
+                    local tube = part(plot.guests, "River tube", Vector3.new(2.6, 0.55, 2.6),
+                        CFrame.new(positions[1] + Vector3.new(0, 0.6, 0)), Color3.fromRGB(255, 199, 68))
+                    tube.Shape = Enum.PartType.Cylinder
+                    tube.CFrame *= CFrame.Angles(0, 0, math.pi / 2)
+                    tube.CanCollide = false
+                    for index = 2, #positions do
+                        if not plot.active or not guest.Parent or not river.model.Parent then
+                            break
+                        end
+                        local destination = positions[index] + Vector3.new(0, 0.6, 0)
+                        local duration = math.max(0.12, (positions[index] - positions[index - 1]).Magnitude / floatSpeed)
+                        moveGuest(tube, destination, duration)
+                        guest.Position = tube.Position + Vector3.new(0, 1.35, 0)
+                    end
+                    river.guestRiders = math.max(0, (river.guestRiders or 1) - 1)
+                    if tube.Parent then
+                        tube:Destroy()
+                    end
+                    if plot.active and guest.Parent and river.model.Parent then
+                        local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
+                        local ridePay = Progression.riverRidePayout(plot.progression, Config, hadSnack)
+                        plot.cash += ridePay
+                        plot.riders += 1
+                        Progression.recordEarnings(plot.progression, ridePay, Config)
+                        Progression.recordRide(plot.progression, Config)
+                        refreshMilestones(plot)
+                        local load = river.points[1]
+                        queueFeel(plot, { kind = "RiverSplash", x = load.x, z = load.z })
+                        queueFeel(plot, { kind = "CashPop", amount = ridePay, x = load.x, z = load.z })
+                        bubble(guest, "So relaxing!")
+                        plot.dirty = true
+                        sendState(plot)
+                        task.wait(2)
+                    end
+                end
+            end
             end
         end
         guest:Destroy()
@@ -908,9 +1103,53 @@ local function updateSlide(plot, payload)
     slide.color = payload.color
     renderSlide(plot, slide)
     plot.lastEditedSlideId = slide.id
-    plot.open = plot.open and reachableSlide(plot) ~= nil
+    plot.open = plot.open and parkHasReadyAttraction(plot)
     plot.dirty = true
     return "Slide updated. Test ride your new route!", true
+end
+
+local function findRiver(plot, id)
+    for index, river in plot.rivers do
+        if river.id == id then
+            return river, index
+        end
+    end
+    return nil, nil
+end
+
+local function addRiver(plot, payload)
+    if #plot.rivers >= Config.LazyRiver.MaxPerPlot then
+        return "This plot supports one lazy river for now.", false
+    end
+    if not progressionUnlocked(plot, "LazyRiver") then
+        local need = Config.Progression.BuildUnlocks.LazyRiver or 6
+        return string.format("Lazy river unlocks at Park Level %d.", need), false
+    end
+    if not validateRiverPoints(payload.points) then
+        return "Use 4–10 points in a loop, each 2–8 tiles apart.", false
+    end
+    for _, node in payload.points do
+        if plot.cells[Grid.key(node.x, node.z)] then
+            return "River points need empty sand tiles.", false
+        end
+    end
+    local price = Config.LazyRiverPrice(#payload.points)
+    if plot.cash < price then
+        return "Not enough park cash for this lazy river.", false
+    end
+    plot.cash -= price
+    local color = isGridNumber(payload.color) and Config.Palette[payload.color] and payload.color or 1
+    local river = {
+        id = plot.nextRiverId,
+        points = copyRiverPoints(payload.points),
+        color = color,
+    }
+    plot.nextRiverId += 1
+    table.insert(plot.rivers, river)
+    renderRiver(plot, river)
+    plot.dirty = true
+    queueFeel(plot, { kind = "Unlock", name = "Lazy river" })
+    return "Lazy river built! Connect a queue beside the gold load tile.", true
 end
 
 actions.OnServerEvent:Connect(function(player, payload)
@@ -949,7 +1188,23 @@ actions.OnServerEvent:Connect(function(player, payload)
             or ridePlayer(plot, slide, player) and "Test riding slide #" .. slide.id .. "!"
             or "Wait until your current ride ends."
     elseif payload.type == "Erase" then
-        if isGridNumber(payload.slideId) then
+        if isGridNumber(payload.riverId) then
+            local river, index = findRiver(plot, payload.riverId)
+            if river then
+                if (river.guestRiders or 0) > 0 then
+                    message = "Wait until floaters finish before removing this river."
+                else
+                    plot.cash += math.floor(Config.LazyRiverPrice(#river.points) / 2)
+                    river.model:Destroy()
+                    table.remove(plot.rivers, index)
+                    plot.open = plot.open and parkHasReadyAttraction(plot)
+                    plot.dirty = true
+                    message = "Lazy river removed."
+                end
+            else
+                message = "River not found."
+            end
+        elseif isGridNumber(payload.slideId) then
             local slide, index = findSlide(plot, payload.slideId)
             if slide then
                 if (slide.riders or 0) + (slide.guestRiders or 0) > 0 then
@@ -958,7 +1213,7 @@ actions.OnServerEvent:Connect(function(player, payload)
                     plot.cash += math.floor(Config.SlidePrice(#slide.points) / 2)
                     slide.model:Destroy()
                     table.remove(plot.slides, index)
-                    plot.open = plot.open and reachableSlide(plot) ~= nil
+                    plot.open = plot.open and parkHasReadyAttraction(plot)
                     plot.dirty = true
                     message = "Slide removed."
                 end
@@ -968,6 +1223,8 @@ actions.OnServerEvent:Connect(function(player, payload)
         else
             message = removeTile(plot, payload)
         end
+    elseif payload.type == "AddRiver" then
+        message, clearDraft = addRiver(plot, payload)
     elseif payload.type == "AddSlide" then
         message, clearDraft = addSlide(plot, payload)
     elseif payload.type == "UpdateSlide" then
@@ -991,8 +1248,8 @@ actions.OnServerEvent:Connect(function(player, payload)
             plot.open = false
             plot.dirty = true
             message = "Park closed."
-        elseif not plot.entrance or #plot.slides == 0 or not reachableSlide(plot) then
-            message = "Connect the entrance, path, queue, and slide first."
+        elseif not plot.entrance or not parkHasReadyAttraction(plot) then
+            message = "Connect the entrance, path, queue, and a ride first."
         else
             plot.open = true
             plot.dirty = true
@@ -1013,6 +1270,7 @@ actions.OnServerEvent:Connect(function(player, payload)
                 plot.cash -= info
                 Progression.applyUpgrade(plot.progression, payload.upgradeId)
                 plot.dirty = true
+                queueFeel(plot, { kind = "Purchase" })
                 local def = Progression.upgradeDef(Config, payload.upgradeId)
                 message = def and (def.name .. " upgraded!") or "Upgrade purchased."
             end
