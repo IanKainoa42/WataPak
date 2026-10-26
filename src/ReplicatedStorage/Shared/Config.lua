@@ -20,6 +20,7 @@ Config.Progression = {
         Slide = 1,
         Snack = 2,
         Palm = 3,
+        LazyRiver = 6,
     },
     SlideSlotsByLevel = {
         [1] = 1,
@@ -48,6 +49,7 @@ Config.Progression = {
     AppealPerSlide = 6,
     AppealPerSnack = 3,
     AppealPerPalm = 2,
+    AppealPerLazyRiver = 14,
     AppealPerTicketLevel = 2,
     AppealPerParkLevel = 1,
     MaxAppeal = 100,
@@ -63,6 +65,7 @@ Config.Progression = {
         firstSlide = { title = "Build your first slide", detail = "Shape a three-point curve.", xp = 60 },
         openPark = { title = "Open the gates", detail = "Let guests ride and earn cash.", xp = 50 },
         secondSlide = { title = "Build a second slide", detail = "Unlocks at Park Level 4.", xp = 80 },
+        firstRiver = { title = "Open a lazy river", detail = "Loop path unlocks at Park Level 6.", xp = 120 },
     },
     Upgrades = {
         ticket = {
@@ -102,10 +105,10 @@ Config.Progression = {
         {
             id = "lazyRiver",
             name = "Lazy river",
-            level = 11,
-            playable = false,
-            blurbLocked = "Locked until Park Level %d",
-            blurbUnlocked = "Coming soon — expand toward river rides.",
+            level = 6,
+            playable = true,
+            blurbLocked = "Unlocks at Park Level %d — build a looping float path.",
+            blurbUnlocked = "Available in Tools · shape a closed loop and connect a queue.",
         },
         {
             id = "waterShow",
@@ -120,6 +123,19 @@ Config.Progression = {
 Config.MinSlidePoints = 3
 Config.MaxSlidePoints = 7
 Config.SlideCurveSteps = 4
+
+Config.LazyRiver = {
+    MinPoints = 4,
+    MaxPoints = 10,
+    MinSpacing = 2,
+    MaxSpacing = 8,
+    CurveSteps = 4,
+    BasePrice = 320,
+    PointPrice = 18,
+    RideBase = 20,
+    FloatSpeed = 14,
+    MaxPerPlot = 1,
+}
 
 Config.Prices = {
     Entrance = 0,
@@ -141,6 +157,11 @@ Config.Palette = {
 
 function Config.SlidePrice(pointCount)
     return Config.Prices.SlideBase + math.max(0, pointCount - Config.MinSlidePoints) * Config.Prices.SlidePoint
+end
+
+function Config.LazyRiverPrice(pointCount)
+    return Config.LazyRiver.BasePrice
+        + math.max(0, pointCount - Config.LazyRiver.MinPoints) * Config.LazyRiver.PointPrice
 end
 
 return Config

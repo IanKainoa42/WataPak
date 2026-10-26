@@ -18,6 +18,13 @@ function Blueprint.create()
         for z = 2, 4 do tile(x, z, "Queue") end
     end
     tile(0, -2, "Queue")
+    for z = -3, 0 do
+        tile(-6, z, "Queue")
+    end
+    for z = -5, -2 do
+        tile(-7, z, "Path")
+    end
+    tile(-6, -2, "Path")
     tile(1, 7, "Snack")
     for _, x in { -3, 3 } do
         tile(x, 6, "Snack")
@@ -27,7 +34,20 @@ function Blueprint.create()
         for _, z in { -8, -2, 5, 8 } do tile(x, z, "Palm") end
     end
     return {
-        version = 1, cash = 5000, riders = 0, open = true, cells = cells,
+        version = 3, cash = 5000, riders = 0, open = true, cells = cells,
+        rivers = {
+            {
+                color = 1,
+                points = {
+                    { x = -7, z = -2 },
+                    { x = -8, z = -5 },
+                    { x = -6, z = -8 },
+                    { x = -3, z = -7 },
+                    { x = -4, z = -4 },
+                    { x = -5, z = -1 },
+                },
+            },
+        },
         slides = {
             { color = 1, points = {
                 { x = -6, z = 1, height = 36 }, { x = -8, z = -3, height = 29 },

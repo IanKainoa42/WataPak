@@ -1,0 +1,228 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local GameAssets = require(ReplicatedStorage.Shared:WaitForChild("GameAssets"))
+local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
+local updates = remotes:WaitForChild("Updates")
+local rideCamera = remotes:WaitForChild("RideCamera")
+
+local originX = nil
+local rideActive = false
+local baseFov = 70
+local burstBudget = 0
+local cashPopCount = 0
+local feelFolder = Instance.new("Folder")
+feelFolder.Name = "Client feel"
+feelFolder.Parent = workspace
+
+local function playSound(name, volume)
+    local id = GameAssets.Sounds[name]
+    if not id then
+        return
+    end
+    local sound = Instance.new("Sound")
+    sound.SoundId = id
+    sound.Volume = volume or 0.45
+    sound.Looped = name == "AmbientWater" or name == "CrowdLoop"
+    sound.Parent = SoundService
+    sound:Play()
+    sound.Ended:Connect(function()
+        sound:Destroy()
+    end)
+end
+
+local function gridToWorld(gx, gz)
+    if not originX then
+        return Vector3.new(0, 1, 0)
+    end
+    return Vector3.new(originX + gx * Config.CellSize, 1.2, gz * Config.CellSize)
+end
+
+local function makeEmitter(parent, color)
+    local emitter = Instance.new("ParticleEmitter")
+    emitter.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+    emitter.Color = ColorSequence.new(color)
+    emitter.Size = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.35),
+        NumberSequenceKeypoint.new(1, 0),
+    })
+    emitter.Lifetime = NumberRange.new(0.25, GameAssets.Effects.SplashLifetime)
+    emitter.Speed = NumberRange.new(4, 9)
+    emitter.SpreadAngle = Vector2.new(35, 35)
+    emitter.Rate = 0
+    emitter.Parent = parent
+    return emitter
+end
+
+local function splashAt(position, count)
+    if burstBudget <= 0 then
+        return
+    end
+    burstBudget -= 1
+    local anchor = Instance.new("Part")
+    anchor.Anchored = true
+    anchor.CanCollide = false
+    anchor.CanQuery = false
+    anchor.CanTouch = false
+    anchor.Transparency = 1
+    anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+    anchor.Position = position
+    anchor.Parent = feelFolder
+    local emitter = makeEmitter(anchor, Color3.fromRGB(120, 220, 255))
+    emitter:Emit(count or GameAssets.Effects.SplashEmitCount)
+    playSound("WaterSplash", 0.35)
+    task.delay(1, function()
+        anchor:Destroy()
+    end)
+end
+
+local function cashPop(amount, gx, gz)
+    if cashPopCount >= GameAssets.Effects.MaxActiveCashPops then
+        return
+    end
+    cashPopCount += 1
+    local anchor = Instance.new("Part")
+    anchor.Anchored = true
+    anchor.CanCollide = false
+    anchor.CanQuery = false
+    anchor.CanTouch = false
+    anchor.Transparency = 1
+    anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+    anchor.Position = gridToWorld(gx, gz) + Vector3.new(0, 2.5, 0)
+    anchor.Parent = feelFolder
+    local gui = Instance.new("BillboardGui")
+    gui.Size = UDim2.fromOffset(90, 36)
+    gui.AlwaysOnTop = true
+    gui.Parent = anchor
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.fromScale(1, 1)
+    label.BackgroundTransparency = 1
+    label.Font = Enum.Font.GothamBlack
+    label.TextScaled = true
+    label.TextColor3 = Color3.fromRGB(255, 214, 102)
+    label.Text = "+$" .. tostring(amount)
+    label.Parent = gui
+    playSound("CashCollect", 0.42)
+    TweenService:Create(anchor, TweenInfo.new(GameAssets.Effects.CashPopDuration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Position = anchor.Position + Vector3.new(0, 3, 0),
+    }):Play()
+    task.delay(GameAssets.Effects.CashPopDuration, function()
+        cashPopCount = math.max(0, cashPopCount - 1)
+        anchor:Destroy()
+    end)
+end
+
+local function levelUpBurst(level)
+    playSound("LevelUp", 0.55)
+    local gui = player:WaitForChild("PlayerGui"):FindFirstChild("WataPakHUD")
+    if not gui then
+        return
+    end
+    local banner = Instance.new("TextLabel")
+    banner.Name = "Level up banner"
+    banner.Size = UDim2.new(0, 320, 0, 54)
+    banner.Position = UDim2.new(0.5, -160, 0, 120)
+    banner.BackgroundColor3 = Color3.fromRGB(24, 57, 73)
+    banner.TextColor3 = Color3.fromRGB(42, 214, 226)
+    banner.Font = Enum.Font.GothamBlack
+    banner.TextSize = 26
+    banner.Text = "PARK LEVEL " .. tostring(level) .. "!"
+    banner.Parent = gui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = banner
+    TweenService:Create(banner, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Position = banner.Position + UDim2.fromOffset(0, -24),
+        BackgroundTransparency = 1,
+        TextTransparency = 1,
+    }):Play()
+    task.delay(1, function()
+        banner:Destroy()
+    end)
+    splashAt(gridToWorld(0, 0) + Vector3.new(0, 6, 0), GameAssets.Effects.LevelUpConfettiCount)
+end
+
+local function processFeel(list)
+    if type(list) ~= "table" then
+        return
+    end
+    for _, effect in list do
+        if effect.kind == "CashPop" then
+            cashPop(effect.amount or 0, effect.x or 0, effect.z or 0)
+        elseif effect.kind == "Splash" or effect.kind == "RiverSplash" then
+            splashAt(gridToWorld(effect.x or 0, effect.z or 0), GameAssets.Effects.SplashEmitCount)
+        elseif effect.kind == "LevelUp" then
+            levelUpBurst(effect.level or 1)
+        elseif effect.kind == "Purchase" then
+            playSound("Unlock", 0.4)
+        elseif effect.kind == "Unlock" then
+            playSound("Unlock", 0.48)
+        end
+    end
+end
+
+local function attachPoolSplashes()
+    local world = workspace:FindFirstChild("WataPakWorld")
+    if not world then
+        return
+    end
+    for _, part in world:GetDescendants() do
+        if part:IsA("BasePart") and part:GetAttribute("SplashAnchor") and not part:FindFirstChild("Idle splash") then
+            local emitter = makeEmitter(part, Color3.fromRGB(130, 230, 255))
+            emitter.Rate = 3
+            emitter.Lifetime = NumberRange.new(0.35, 0.6)
+            emitter.Name = "Idle splash"
+            emitter.Parent = part
+        end
+    end
+end
+
+player:GetAttributeChangedSignal("PlotOriginX"):Connect(function()
+    originX = player:GetAttribute("PlotOriginX")
+end)
+if player:GetAttribute("PlotOriginX") then
+    originX = player:GetAttribute("PlotOriginX")
+end
+
+updates.OnClientEvent:Connect(function(state)
+    if type(state) ~= "table" then
+        return
+    end
+    processFeel(state.feel)
+end)
+
+rideCamera.OnClientEvent:Connect(function(action)
+    local camera = workspace.CurrentCamera
+    if not camera then
+        return
+    end
+    if action == "Start" then
+        rideActive = true
+        baseFov = camera.FieldOfView
+        camera.FieldOfView = baseFov + GameAssets.Effects.TestRideFovKick
+        playSound("RideWhoosh", 0.35)
+    elseif action == "Stop" then
+        rideActive = false
+        camera.FieldOfView = baseFov
+    end
+end)
+
+RunService.RenderStepped:Connect(function()
+    burstBudget = GameAssets.Effects.MaxParticleBurstsPerSecond
+end)
+
+task.spawn(function()
+    playSound("AmbientWater", 0.12)
+end)
+
+task.spawn(function()
+    while true do
+        attachPoolSplashes()
+        task.wait(2)
+    end
+end)

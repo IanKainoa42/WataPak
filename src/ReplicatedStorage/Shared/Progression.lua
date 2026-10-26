@@ -228,6 +228,19 @@ function Progression.ridePayout(state, config, hadSnack)
     return total
 end
 
+function Progression.riverRidePayout(state, config, hadSnack)
+    local total = config.LazyRiver.RideBase + Progression.ticketBonus(state, config)
+    if hadSnack then
+        total += config.Progression.SnackBonus
+    end
+    return total
+end
+
+function Progression.riverFloatSpeed(state, config)
+    local level = Progression.upgradeLevel(state, "queueSpeed")
+    return config.LazyRiver.FloatSpeed + level * 2
+end
+
 function Progression.maxGuests(state, config)
     local base = config.Progression.BaseMaxGuests
     local perLevel = config.Progression.GuestsPerCapacityLevel
@@ -265,6 +278,7 @@ end
 function Progression.appeal(snapshot, config)
     local score = config.Progression.BaseAppeal
     score += (snapshot.slides or 0) * config.Progression.AppealPerSlide
+    score += (snapshot.lazyRivers or 0) * config.Progression.AppealPerLazyRiver
     score += (snapshot.snacks or 0) * config.Progression.AppealPerSnack
     score += (snapshot.palms or 0) * config.Progression.AppealPerPalm
     score += Progression.upgradeLevel(snapshot.progression, "ticket") * config.Progression.AppealPerTicketLevel
@@ -290,7 +304,7 @@ end
 function Progression.offlineEarnings(snapshot, nowUnix, config)
     local prog = snapshot.progression
     local last = prog.lastLogout or 0
-    if last <= 0 or not snapshot.open or (snapshot.slides or 0) == 0 then
+    if last <= 0 or not snapshot.open or ((snapshot.slides or 0) == 0 and (snapshot.lazyRivers or 0) == 0) then
         return 0, 0
     end
     local elapsed = math.max(0, (nowUnix or os.time()) - last)
@@ -386,6 +400,17 @@ function Progression.nextGoal(snapshot, config)
         return milestoneGoal("openPark", { title = "Open the gates", detail = "Start earning from guest rides." })
     end
 
+    if level >= (config.Progression.BuildUnlocks.LazyRiver or 99)
+        and (snapshot.lazyRivers or 0) == 0 then
+        local riverGoal = milestoneGoal("firstRiver", {
+            title = "Build a lazy river",
+            detail = "Select Lazy river in Tools and shape a closed loop.",
+        })
+        if riverGoal then
+            return riverGoal
+        end
+    end
+
     for _, upgradeId in config.Progression.GoalUpgradeOrder do
         local def = config.Progression.Upgrades[upgradeId]
         local current = Progression.upgradeLevel(prog, upgradeId)
@@ -449,15 +474,20 @@ function Progression.evaluateMilestones(snapshot, state, config)
     if (snapshot.slides or 0) >= 2 then
         awards += Progression.claimMilestone(state, "secondSlide", config)
     end
+    if (snapshot.lazyRivers or 0) >= 1 then
+        awards += Progression.claimMilestone(state, "firstRiver", config)
+    end
     return awards
 end
 
 function Progression.snapshotFromPlot(plot, routeReady)
     local snacks, palms = Progression.countCells(plot.cells)
+    local rivers = plot.rivers
     return {
         progression = plot.progression,
         hasEntrance = plot.entrance ~= nil,
-        slides = #plot.slides,
+        slides = plot.slides and #plot.slides or 0,
+        lazyRivers = rivers and #rivers or 0,
         snacks = snacks,
         palms = palms,
         open = plot.open == true,
