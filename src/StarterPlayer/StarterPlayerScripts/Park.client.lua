@@ -13,6 +13,7 @@ local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Co
 local Grid = require(ReplicatedStorage.Shared:WaitForChild("Grid"))
 local BuildCamera = require(ReplicatedStorage.Shared:WaitForChild("BuildCamera"))
 local SlideTrack = require(ReplicatedStorage.Shared:WaitForChild("SlideTrack"))
+local LazyRiver = require(ReplicatedStorage.Shared:WaitForChild("LazyRiver"))
 local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
 local actions = remotes:WaitForChild("Actions")
 local updates = remotes:WaitForChild("Updates")
@@ -32,6 +33,7 @@ local buildMode = true
 local currentTool = "Entrance"
 local selectedColor = 1
 local slideDraft = {}
+local riverDraft = {}
 local slideDetails = {}
 local selectedSlideId = nil
 local draggingSlidePoint = nil
@@ -42,7 +44,14 @@ local hasEntrance = false
 local mobileLayout = false
 local menuOpen = true
 local catalogOpen = false
+local upgradesOpen = false
 local helpOpen = false
+local buildUnlocks = { Snack = false, Palm = false, LazyRiver = false }
+local upgradeRows = {}
+local catalogLines = {}
+local currentGoal = nil
+local parkLevelDisplay = 1
+local appealDisplay = 0
 local firstLayout = true
 local draggingMap = false
 local strokeCells = nil
@@ -122,12 +131,18 @@ cashLabel.TextXAlignment = Enum.TextXAlignment.Right
 cashLabel.Font = Enum.Font.GothamBold
 local riderLabel = makeLabel(top, "Riders", "0 riders", UDim2.fromOffset(130, 20), UDim2.new(1, -333, 0, 43), 13, pale)
 riderLabel.TextXAlignment = Enum.TextXAlignment.Right
+local levelLabel = makeLabel(top, "Park level", "Lv 1", UDim2.fromOffset(120, 18), UDim2.new(1, -470, 0, 14), 13, pale)
+levelLabel.TextXAlignment = Enum.TextXAlignment.Right
+local appealLabel = makeLabel(top, "Appeal", "Appeal 8", UDim2.fromOffset(120, 16), UDim2.new(1, -470, 0, 38), 11, dim)
+appealLabel.TextXAlignment = Enum.TextXAlignment.Right
 local saveLabel = makeLabel(top, "Save", "", UDim2.fromOffset(160, 18), UDim2.new(1, -503, 0, 46), 11, gold)
 saveLabel.TextXAlignment = Enum.TextXAlignment.Right
 local viewButton = makeButton(top, "Mode", "EXPLORE", UDim2.fromOffset(112, 45), UDim2.new(1, -134, 0, 16), aqua)
 viewButton.TextColor3 = navy
 local toolsToggle = makeButton(gui, "Tools toggle", "TOOLS", UDim2.fromOffset(98, 38), UDim2.fromOffset(10, 87), navy)
 local catalogToggle = makeButton(gui, "Catalog toggle", "FUTURE", UDim2.fromOffset(98, 38), UDim2.new(1, -108, 0, 87), navy)
+local upgradesToggle = makeButton(gui, "Upgrades toggle", "UPGRADES", UDim2.fromOffset(98, 38), UDim2.new(1, -214, 0, 87), navy)
+upgradesToggle.Visible = false
 toolsToggle.Visible = false
 catalogToggle.Visible = false
 
@@ -151,6 +166,7 @@ local tools = {
     { "EditSlide", "Edit existing slide" },
     { "Snack", "Snack bar  ·  $80" },
     { "Palm", "Palm tree  ·  $20" },
+    { "LazyRiver", "Lazy river  ·  $320+  ·  Lv 6" },
     { "Recolor", "Recolor slide" },
     { "Erase", "Erase / refund" },
 }
@@ -161,6 +177,82 @@ for index, item in tools do
     button.TextXAlignment = Enum.TextXAlignment.Left
     button.TextSize = 14
     placeButtons[item[1]] = button
+end
+
+local function refreshUpgradeList(entries)
+    for _, row in upgradeRows do
+        row:Destroy()
+    end
+    table.clear(upgradeRows)
+    local y = 0
+    for _, entry in entries or {} do
+        local row = makeButton(upgradeList, entry.id, "", UDim2.new(1, -8, 0, 72), UDim2.fromOffset(4, y), navy)
+        row.TextXAlignment = Enum.TextXAlignment.Left
+        row.TextSize = 12
+        local costText = entry.nextCost and (" · BUY $" .. entry.nextCost) or " · MAXED"
+        if not entry.canBuy and entry.nextCost then
+            costText = " · NEED HIGHER PARK LEVEL"
+        end
+        row.Text = entry.name .. "  Lv " .. entry.level .. "/" .. entry.maxLevel .. costText
+            .. "\n" .. entry.description
+        row.AutoButtonColor = entry.canBuy and entry.nextCost ~= nil
+        row.BackgroundTransparency = entry.canBuy and entry.nextCost and 0 or 0.35
+        if entry.canBuy and entry.nextCost then
+            row.MouseButton1Click:Connect(function()
+                actions:FireServer({ type = "BuyUpgrade", upgradeId = entry.id })
+            end)
+        end
+        table.insert(upgradeRows, row)
+        y += 78
+    end
+    upgradeList.CanvasSize = UDim2.fromOffset(0, math.max(y, 1))
+end
+
+local function refreshCatalog(entries)
+    local lines = {}
+    for _, entry in entries or {} do
+        local icon = entry.unlocked and (entry.playable and "✓" or "◆") or "🔒"
+        table.insert(lines, icon .. "  " .. entry.name .. "\n    " .. entry.blurb)
+    end
+    futureBody.Text = #lines > 0 and table.concat(lines, "\n\n") or "Keep leveling to reveal mega attractions."
+end
+
+local function refreshGoal(goal, xpInto, xpForNext)
+    currentGoal = goal
+    if not goal then
+        goalTitle.Text = "NEXT GOAL"
+        goalDetail.Text = "Expand your park."
+        goalBarFill.Size = UDim2.fromScale(1, 1)
+        return
+    end
+    goalTitle.Text = "NEXT · " .. goal.title
+    goalDetail.Text = goal.detail or ""
+    local target = goal.target and goal.target > 0 and goal.target or 1
+    local progress = goal.progress or 0
+    if goal.id == "parkLevel" and xpForNext and xpForNext > 0 then
+        progress = xpInto or progress
+        target = xpForNext
+    end
+    local ratio = math.clamp(progress / target, 0, 1)
+    goalBarFill.Size = UDim2.fromScale(ratio, 1)
+end
+
+local function refreshBuildLocks()
+    local snackButton = placeButtons.Snack
+    local palmButton = placeButtons.Palm
+    if snackButton then
+        snackButton.Text = buildUnlocks.Snack and "Snack bar  ·  $80" or "Snack bar  ·  Lv 2"
+        snackButton.BackgroundTransparency = buildUnlocks.Snack and 0 or 0.4
+    end
+    if palmButton then
+        palmButton.Text = buildUnlocks.Palm and "Palm tree  ·  $20" or "Palm tree  ·  Lv 3"
+        palmButton.BackgroundTransparency = buildUnlocks.Palm and 0 or 0.4
+    end
+    local riverButton = placeButtons.LazyRiver
+    if riverButton then
+        riverButton.Text = buildUnlocks.LazyRiver and "Lazy river  ·  $320+" or "Lazy river  ·  Lv 6"
+        riverButton.BackgroundTransparency = buildUnlocks.LazyRiver and 0 or 0.4
+    end
 end
 
 local right = makeFrame(gui, "Slide Lab", UDim2.fromOffset(214, 282), UDim2.new(1, -226, 0, 102), navy)
@@ -197,10 +289,45 @@ nextPointButton.TextSize = 11
 raiseButton.TextSize = 12
 lowerButton.TextSize = 12
 
-local future = makeFrame(gui, "Future attractions", UDim2.fromOffset(214, 176), UDim2.new(1, -226, 0, 394), navy)
+local future = makeFrame(gui, "Future attractions", UDim2.fromOffset(214, 220), UDim2.new(1, -226, 0, 394), navy)
 makeLabel(future, "Heading", "THE NEXT BIG THINGS", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
-makeLabel(future, "Content", "🔒  Wave pool\n🔒  Lazy river\n🔒  Water show\n\nComing after the slide builder.",
-    UDim2.new(1, -28, 1, -44), UDim2.fromOffset(14, 42), 14, dim)
+local futureBody = makeLabel(future, "Content", "Loading unlock roadmap…",
+    UDim2.new(1, -28, 1, -44), UDim2.fromOffset(14, 42), 13, dim)
+
+local upgradesPanel = makeFrame(gui, "Park upgrades", UDim2.fromOffset(214, 280), UDim2.new(1, -226, 0, 394), navy)
+makeLabel(upgradesPanel, "Heading", "PARK UPGRADES", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
+makeLabel(upgradesPanel, "Hint", "Cash upgrades · server validates every purchase.",
+    UDim2.new(1, -28, 0, 22), UDim2.fromOffset(14, 34), 11, dim)
+local upgradeList = Instance.new("ScrollingFrame")
+upgradeList.Name = "Upgrade list"
+upgradeList.Size = UDim2.new(1, -20, 1, -58)
+upgradeList.Position = UDim2.fromOffset(10, 58)
+upgradeList.BackgroundTransparency = 1
+upgradeList.BorderSizePixel = 0
+upgradeList.ScrollBarThickness = 4
+upgradeList.CanvasSize = UDim2.fromOffset(0, 0)
+upgradeList.Parent = upgradesPanel
+
+local goalStrip = makeFrame(gui, "Goal strip", UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 92), panelColor)
+local goalTitle = makeLabel(goalStrip, "Goal title", "NEXT GOAL", UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, 6), 13, gold)
+goalTitle.Font = Enum.Font.GothamBold
+local goalDetail = makeLabel(goalStrip, "Goal detail", "Build your entrance on the boardwalk.",
+    UDim2.new(1, -24, 0, 18), UDim2.fromOffset(12, 26), 11, pale)
+local goalBarBack = Instance.new("Frame")
+goalBarBack.Name = "Goal progress back"
+goalBarBack.Size = UDim2.new(1, -24, 0, 6)
+goalBarBack.Position = UDim2.new(0, 12, 1, -10)
+goalBarBack.BackgroundColor3 = navy
+goalBarBack.BorderSizePixel = 0
+goalBarBack.Parent = goalStrip
+rounded(goalBarBack, 3)
+local goalBarFill = Instance.new("Frame")
+goalBarFill.Name = "Goal progress fill"
+goalBarFill.Size = UDim2.fromScale(0.35, 1)
+goalBarFill.BackgroundColor3 = aqua
+goalBarFill.BorderSizePixel = 0
+goalBarFill.Parent = goalBarBack
+rounded(goalBarFill, 3)
 
 local bottom = makeFrame(gui, "Status bar", UDim2.new(1, -24, 0, 76), UDim2.new(0, 12, 1, -88), navy)
 local statusLabel = makeLabel(bottom, "Status", "Loading your park…", UDim2.new(1, -230, 0, 28),
@@ -314,6 +441,26 @@ local function refreshSelections()
         button.BackgroundTransparency = button.Active and 0 or 0.65
         button.TextTransparency = button.Active and 0 or 0.5
     end
+    if currentTool == "LazyRiver" then
+        finishButton.Text = "BUILD RIVER"
+        raiseButton.Visible = false
+        lowerButton.Visible = false
+        previousPointButton.Visible = false
+        nextPointButton.Visible = false
+        if #riverDraft == 0 then
+            draftLabel.Text = "Tap 4–10 sand tiles to shape a closed loop.\nGold tile is the load station."
+        else
+            local _, length = LazyRiver.sampleLoop(riverDraft, Config.CellSize, Config.LazyRiver.CurveSteps, Config)
+            draftLabel.Text = "Lazy river · " .. #riverDraft .. " points · "
+                .. math.floor(length + 0.5) .. " studs · $"
+                .. Config.LazyRiverPrice(#riverDraft)
+        end
+        return
+    end
+    raiseButton.Visible = true
+    lowerButton.Visible = true
+    previousPointButton.Visible = true
+    nextPointButton.Visible = true
     finishButton.Text = selectedSlideId and "SAVE SLIDE" or "BUILD SLIDE"
     if #slideDraft == 0 then
         draftLabel.Text = "Place 3–7 points, or select Edit existing slide."
@@ -358,6 +505,8 @@ local function refreshHint()
         hintLabel.Text = "Tap a tile or slide to remove it. Half its cost is refunded."
     elseif currentTool == "Entrance" then
         hintLabel.Text = "Entrance built. Use Erase if you want to move it."
+    elseif currentTool == "LazyRiver" then
+        hintLabel.Text = "Place 4–10 points. The loop closes back to point 1. Connect a queue beside the gold load tile."
     elseif currentTool == "Path" or currentTool == "Queue" then
         hintLabel.Text = "Click or drag across tiles to paint " .. string.lower(currentTool) .. "."
     else
@@ -368,6 +517,35 @@ end
 local function refreshDraftVisuals()
     draftFolder:ClearAllChildren()
     if not originX then
+        refreshSelections()
+        return
+    end
+    if currentTool == "LazyRiver" then
+        local samples = LazyRiver.sampleLoop(riverDraft, Config.CellSize, Config.LazyRiver.CurveSteps, Config)
+        for index = 2, #samples do
+            local before, after = samples[index - 1], samples[index]
+            local a = Vector3.new(originX + before.x * Config.CellSize, 0.45, before.z * Config.CellSize)
+            local b = Vector3.new(originX + after.x * Config.CellSize, 0.45, after.z * Config.CellSize)
+            local connector = Instance.new("Part")
+            connector.Size = Vector3.new(1.4, 0.35, (b - a).Magnitude + 0.08)
+            connector.CFrame = CFrame.lookAt((a + b) / 2, b)
+            connector.Anchored = true
+            connector.CanCollide = false
+            connector.Color = Config.Palette[selectedColor].color
+            connector.Material = Enum.Material.Neon
+            connector.Parent = draftFolder
+        end
+        for index, node in riverDraft do
+            local marker = Instance.new("Part")
+            marker.Shape = Enum.PartType.Ball
+            marker.Size = Vector3.new(2.4, 2.4, 2.4)
+            marker.Position = Vector3.new(originX + node.x * Config.CellSize, 1.4, node.z * Config.CellSize)
+            marker.Anchored = true
+            marker.CanCollide = false
+            marker.Color = index == 1 and gold or Config.Palette[selectedColor].color
+            marker.Material = Enum.Material.Neon
+            marker.Parent = draftFolder
+        end
         refreshSelections()
         return
     end
@@ -464,29 +642,36 @@ local function refreshPanels()
     returnTourButton.Visible = showcaseMode and not showcaseTour and not rideActive
     top.Visible = not showcaseTour
     bottom.Visible = not showcaseTour
+    goalStrip.Visible = not showcaseTour and buildMode
     if showcaseTour or not buildMode then
         left.Visible = false
         right.Visible = false
         future.Visible = false
+        upgradesPanel.Visible = false
         toolsToggle.Visible = false
         catalogToggle.Visible = false
+        upgradesToggle.Visible = false
         cameraBar.Visible = false
         helpPanel.Visible = false
         return
     end
     toolsToggle.Visible = true
     catalogToggle.Visible = true
+    upgradesToggle.Visible = true
     cameraBar.Visible = true
     helpPanel.Visible = helpOpen
     if mobileLayout then
-        left.Visible = menuOpen and not helpOpen
-        right.Visible = not helpOpen and not menuOpen and not catalogOpen
-            and (currentTool == "Slide" or currentTool == "Recolor")
-        future.Visible = catalogOpen and not helpOpen
+        left.Visible = menuOpen and not helpOpen and not upgradesOpen
+        right.Visible = not helpOpen and not menuOpen and not catalogOpen and not upgradesOpen
+            and (currentTool == "Slide" or currentTool == "Recolor" or currentTool == "LazyRiver")
+        future.Visible = catalogOpen and not helpOpen and not upgradesOpen
+        upgradesPanel.Visible = upgradesOpen and not helpOpen
     else
-        left.Visible = menuOpen
-        right.Visible = not catalogOpen and (currentTool == "Slide" or currentTool == "Recolor")
-        future.Visible = catalogOpen
+        left.Visible = menuOpen and not upgradesOpen
+        right.Visible = not catalogOpen and not upgradesOpen
+            and (currentTool == "Slide" or currentTool == "Recolor" or currentTool == "LazyRiver")
+        future.Visible = catalogOpen and not upgradesOpen
+        upgradesPanel.Visible = upgradesOpen
     end
 end
 
@@ -519,6 +704,8 @@ local function applyLayout()
         cashLabel.Size = UDim2.fromOffset(90, 29)
         cashLabel.TextSize = 17
         riderLabel.Visible = false
+        levelLabel.Visible = false
+        appealLabel.Visible = false
         saveLabel.Visible = false
         viewButton.Position = UDim2.new(1, -102, 0, 16)
         viewButton.Size = UDim2.fromOffset(90, 42)
@@ -584,6 +771,8 @@ local function applyLayout()
         cashLabel.Size = UDim2.fromOffset(130, 29)
         cashLabel.TextSize = 20
         riderLabel.Visible = true
+        levelLabel.Visible = true
+        appealLabel.Visible = true
         saveLabel.Visible = true
         viewButton.Position = UDim2.new(1, -134, 0, 16)
         viewButton.Size = UDim2.fromOffset(112, 45)
@@ -699,6 +888,17 @@ end)
 
 catalogToggle.MouseButton1Click:Connect(function()
     catalogOpen = not catalogOpen
+    upgradesOpen = false
+    menuOpen = false
+    if mobileLayout then
+        setHelpOpen(false)
+    end
+    refreshPanels()
+end)
+
+upgradesToggle.MouseButton1Click:Connect(function()
+    upgradesOpen = not upgradesOpen
+    catalogOpen = false
     menuOpen = false
     if mobileLayout then
         setHelpOpen(false)
@@ -737,6 +937,10 @@ for tool, button in placeButtons do
             table.clear(slideDraft)
             refreshDraftVisuals()
         end
+        if tool == "LazyRiver" then
+            table.clear(riverDraft)
+            refreshDraftVisuals()
+        end
         currentTool = tool
         refreshHint()
         if mobileLayout then
@@ -756,6 +960,14 @@ for index, button in colorButtons do
 end
 
 finishButton.MouseButton1Click:Connect(function()
+    if currentTool == "LazyRiver" then
+        if #riverDraft < Config.LazyRiver.MinPoints then
+            note("Add at least four river points.")
+            return
+        end
+        actions:FireServer({ type = "AddRiver", points = riverDraft, color = selectedColor })
+        return
+    end
     if #slideDraft < Config.MinSlidePoints then
         note("Add at least three slide points.")
         return
@@ -865,6 +1077,23 @@ local function finishStroke()
     end
 end
 
+local function riverIdAt(screenPosition)
+    local ray = camera:ViewportPointToRay(screenPosition.X, screenPosition.Y)
+    local parameters = RaycastParams.new()
+    parameters.FilterType = Enum.RaycastFilterType.Exclude
+    parameters.FilterDescendantsInstances = { ghost, draftFolder }
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 500, parameters)
+    local item = result and result.Instance
+    while item and item ~= workspace do
+        local id = item:GetAttribute("RiverId")
+        if id then
+            return id
+        end
+        item = item.Parent
+    end
+    return nil
+end
+
 local function slideIdAt(screenPosition)
     local ray = camera:ViewportPointToRay(screenPosition.X, screenPosition.Y)
     local parameters = RaycastParams.new()
@@ -964,13 +1193,39 @@ local function placeAt(screenPosition)
             })
             return
         end
+        local riverId = riverIdAt(screenPosition)
+        if riverId and currentTool == "Erase" then
+            actions:FireServer({ type = "Erase", riverId = riverId })
+            return
+        end
     end
     if not x then
         note("Tap a tile inside your park.")
         return
     end
     x, z = Grid.placementCell(currentTool, x, z, Config)
-    if currentTool == "Slide" then
+    if currentTool == "LazyRiver" then
+        if #riverDraft >= Config.LazyRiver.MaxPoints then
+            note("Ten points is the river limit.")
+            return
+        end
+        if #riverDraft > 0 then
+            local last = riverDraft[#riverDraft]
+            local spacing = math.sqrt((x - last.x) ^ 2 + (z - last.z) ^ 2)
+            if spacing < Config.LazyRiver.MinSpacing or spacing > Config.LazyRiver.MaxSpacing then
+                note("Place each point 2–8 tiles from the previous one.")
+                return
+            end
+        end
+        for _, node in riverDraft do
+            if node.x == x and node.z == z then
+                note("That tile is already in this river.")
+                return
+            end
+        end
+        table.insert(riverDraft, { x = x, z = z })
+        refreshDraftVisuals()
+    elseif currentTool == "Slide" then
         if #slideDraft >= Config.MaxSlidePoints then
             note("Seven points is the limit. Build or undo.")
             return
@@ -1069,6 +1324,22 @@ updates.OnClientEvent:Connect(function(state)
     end
     cashLabel.Text = "$" .. tostring(state.cash or 0)
     riderLabel.Text = tostring(state.riders or 0) .. " riders"
+    parkLevelDisplay = state.parkLevel or 1
+    appealDisplay = state.appeal or 0
+    if (state.xpForNext or 0) > 0 then
+        levelLabel.Text = string.format("Lv %d · %d/%d XP", parkLevelDisplay, state.xpIntoLevel or 0, state.xpForNext)
+    else
+        levelLabel.Text = "Lv " .. parkLevelDisplay .. " · MAX"
+    end
+    appealLabel.Text = "Appeal " .. tostring(appealDisplay)
+    if type(state.buildUnlocks) == "table" then
+        buildUnlocks.Snack = state.buildUnlocks.Snack == true
+        buildUnlocks.Palm = state.buildUnlocks.Palm == true
+        refreshBuildLocks()
+    end
+    refreshGoal(state.goal, state.xpIntoLevel, state.xpForNext)
+    refreshUpgradeList(state.upgrades)
+    refreshCatalog(state.catalog)
     tourStats.Text = "WATAPAK · " .. tostring(state.slides or 0) .. " slides · " .. tostring(state.riders or 0) .. " rides completed · gates " .. (state.open and "open" or "closed")
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true
@@ -1088,9 +1359,14 @@ updates.OnClientEvent:Connect(function(state)
     end
     if state.clearDraft then
         table.clear(slideDraft)
+        table.clear(riverDraft)
         selectedSlideId = nil
         selectedDraftPoint = nil
         refreshDraftVisuals()
+    end
+    if type(state.buildUnlocks) == "table" then
+        buildUnlocks.LazyRiver = state.buildUnlocks.LazyRiver == true
+        refreshBuildLocks()
     end
 end)
 
@@ -1184,7 +1460,7 @@ RunService.RenderStepped:Connect(function(deltaTime)
     end
     x, z = Grid.placementCell(currentTool, x, z, Config)
     ghost.Position = Vector3.new(originX + x * Config.CellSize, 0.35, z * Config.CellSize)
-    ghost.Color = currentTool == "Slide" and Config.Palette[selectedColor].color
+    ghost.Color = (currentTool == "Slide" or currentTool == "LazyRiver") and Config.Palette[selectedColor].color
         or currentTool == "Entrance" and aqua
         or currentTool == "Erase" and Color3.fromRGB(255, 108, 108)
         or gold
