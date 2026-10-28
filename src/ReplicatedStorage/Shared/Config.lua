@@ -121,8 +121,76 @@ Config.Progression = {
     },
 }
 Config.MinSlidePoints = 3
-Config.MaxSlidePoints = 7
-Config.SlideCurveSteps = 4
+Config.MaxSlidePoints = 24
+Config.SlideCurveSteps = 10
+
+Config.Slide = {
+    MaxHeight = 96,
+    HeightStepFine = 1,
+    HeightStepCoarse = 4,
+    MinPointSpacing = 1,
+    MaxPointSpacing = 8,
+    SegmentOverlap = 0.75,
+    MaxSampleStep = 5.5,
+    Gravity = 196,
+    SpeedPrior = 18,
+    AirtimeSlope = 0.35,
+    MaxPointsByLevel = {
+        [1] = 12,
+        [5] = 18,
+        [8] = 24,
+    },
+    ProfileUnlock = {
+        open = 1,
+        tube = 5,
+        glass = 8,
+    },
+    Profiles = {
+        open = {
+            name = "Open flume",
+            width = 6.8,
+            wallHeight = 3.1,
+            floorThickness = 0.55,
+        },
+        tube = {
+            name = "Enclosed tube",
+            diameter = 5.4,
+            transparency = 0,
+            material = "SmoothPlastic",
+        },
+        glass = {
+            name = "Glass tube",
+            diameter = 5.6,
+            transparency = 0.42,
+            material = "Glass",
+        },
+    },
+    ThrillLengthWeight = 0.04,
+    ThrillDropWeight = 0.35,
+    ThrillSpeedWeight = 0.18,
+    ThrillTurnWeight = 0.22,
+    ThrillAirtimeWeight = 0.55,
+    ThrillBankWeight = 0.08,
+    ThrillPayoutFactor = 0.006,
+    ThrillPayoutCap = 0.45,
+    ThrillAppealFactor = 0.05,
+    ThrillAppealCap = 12,
+}
+
+function Config.maxSlidePoints(parkLevel)
+    local cap = Config.MinSlidePoints
+    for level, points in Config.Slide.MaxPointsByLevel do
+        if parkLevel >= level and points > cap then
+            cap = points
+        end
+    end
+    return math.min(cap, Config.MaxSlidePoints)
+end
+
+function Config.slideProfileUnlocked(profileId, parkLevel)
+    local need = Config.Slide.ProfileUnlock[profileId] or 99
+    return parkLevel >= need
+end
 
 Config.LazyRiver = {
     MinPoints = 4,

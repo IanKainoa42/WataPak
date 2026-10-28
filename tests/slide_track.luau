@@ -7,7 +7,7 @@ local controls = {
     { x = 4, z = 0 },
     { x = 7, z = 2 },
 }
-local samples, length = SlideTrack.sample(controls, 4, 4, bounds)
+local samples, length = SlideTrack.sample(controls, 4, 4, bounds, nil)
 assert(#samples == 13, "each control segment should be subdivided")
 assert(samples[1].x == 0 and samples[1].z == 6 and samples[1].height == 24,
     "the tower should stay at the first control point")
@@ -25,10 +25,10 @@ for index = 2, #samples do
         "curve samples should stay inside the buildable plot")
 end
 
-assert(SlideTrack.canMove(controls, 2, 1, 3, bounds), "a valid point drag should be accepted")
-assert(not SlideTrack.canMove(controls, 2, 0, 6, bounds), "a point cannot overlap the tower")
-assert(not SlideTrack.canMove(controls, 2, 9, 9, bounds), "a point cannot break adjacent spacing")
-assert(not SlideTrack.canMove(controls, 2, 10, 2, bounds), "a point cannot leave the plot")
+assert(SlideTrack.canMove(controls, 2, 1, 3, bounds, nil), "a valid point drag should be accepted")
+assert(not SlideTrack.canMove(controls, 2, 0, 6, bounds, nil), "a point cannot overlap the tower")
+assert(not SlideTrack.canMove(controls, 2, 9, 9, bounds, nil), "a point cannot break adjacent spacing")
+assert(not SlideTrack.canMove(controls, 2, 10, 2, bounds, nil), "a point cannot leave the plot")
 
 print("curved slide sampling and editing: OK")
 
@@ -49,12 +49,14 @@ for _ = 1, 30 do SlideTrack.adjustHeight(controls, 2, -1, 4, 4, bounds) end
 assert(controls[2].height == 2, "height must stop above ground")
 local single = { { x = 0, z = 0 } }
 assert(SlideTrack.adjustHeight(single, 1, 1, 4, 4, bounds) and single[1].height == 28)
-assert(SlideTrack.validHeight(nil, true), "legacy saves must remain valid")
-assert(SlideTrack.validHeight(2, true) and SlideTrack.validHeight(48, false))
+assert(SlideTrack.validHeight(nil, true, nil), "legacy saves must remain valid")
+assert(SlideTrack.validHeight(2, true, nil) and SlideTrack.validHeight(48, false, nil))
 for _, invalid in { 0/0, math.huge, -math.huge, 49, 1, "24", false } do
-    assert(not SlideTrack.validHeight(invalid, false), "reject invalid height payloads")
+    assert(not SlideTrack.validHeight(invalid, false, nil), "reject invalid height payloads")
 end
-assert(not SlideTrack.validHeight(6, true))
+assert(not SlideTrack.validHeight(6, true, nil))
+assert(SlideTrack.validatePoints(controls, { MinSlidePoints = 3, MaxSlidePoints = 24, MinCell = -9, MaxCell = 9,
+    Slide = { MinPointSpacing = 2, MaxPointSpacing = 8, MaxHeight = 96 } }, 24), "validatePoints accepts a legal path")
 local measured = 0
 for index = 2, #raised do
     local a, b = raised[index - 1], raised[index]

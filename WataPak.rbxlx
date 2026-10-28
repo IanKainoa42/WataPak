@@ -163,8 +163,76 @@ Config.Progression = {
     },
 }
 Config.MinSlidePoints = 3
-Config.MaxSlidePoints = 7
-Config.SlideCurveSteps = 4
+Config.MaxSlidePoints = 24
+Config.SlideCurveSteps = 10
+
+Config.Slide = {
+    MaxHeight = 96,
+    HeightStepFine = 1,
+    HeightStepCoarse = 4,
+    MinPointSpacing = 1,
+    MaxPointSpacing = 8,
+    SegmentOverlap = 0.75,
+    MaxSampleStep = 5.5,
+    Gravity = 196,
+    SpeedPrior = 18,
+    AirtimeSlope = 0.35,
+    MaxPointsByLevel = {
+        [1] = 12,
+        [5] = 18,
+        [8] = 24,
+    },
+    ProfileUnlock = {
+        open = 1,
+        tube = 5,
+        glass = 8,
+    },
+    Profiles = {
+        open = {
+            name = "Open flume",
+            width = 6.8,
+            wallHeight = 3.1,
+            floorThickness = 0.55,
+        },
+        tube = {
+            name = "Enclosed tube",
+            diameter = 5.4,
+            transparency = 0,
+            material = "SmoothPlastic",
+        },
+        glass = {
+            name = "Glass tube",
+            diameter = 5.6,
+            transparency = 0.42,
+            material = "Glass",
+        },
+    },
+    ThrillLengthWeight = 0.04,
+    ThrillDropWeight = 0.35,
+    ThrillSpeedWeight = 0.18,
+    ThrillTurnWeight = 0.22,
+    ThrillAirtimeWeight = 0.55,
+    ThrillBankWeight = 0.08,
+    ThrillPayoutFactor = 0.006,
+    ThrillPayoutCap = 0.45,
+    ThrillAppealFactor = 0.05,
+    ThrillAppealCap = 12,
+}
+
+function Config.maxSlidePoints(parkLevel)
+    local cap = Config.MinSlidePoints
+    for level, points in Config.Slide.MaxPointsByLevel do
+        if parkLevel >= level and points > cap then
+            cap = points
+        end
+    end
+    return math.min(cap, Config.MaxSlidePoints)
+end
+
+function Config.slideProfileUnlocked(profileId, parkLevel)
+    local need = Config.Slide.ProfileUnlock[profileId] or 99
+    return parkLevel >= need
+end
 
 Config.LazyRiver = {
     MinPoints = 4,
@@ -789,6 +857,9 @@ function Progression.appeal(snapshot, config)
     score += (snapshot.palms or 0) * config.Progression.AppealPerPalm
     score += Progression.upgradeLevel(snapshot.progression, "ticket") * config.Progression.AppealPerTicketLevel
     score += Progression.levelForXp(snapshot.progression.xp, config) * config.Progression.AppealPerParkLevel
+    if snapshot.avgSlideThrill and config.Slide then
+        score += math.min(config.Slide.ThrillAppealCap, snapshot.avgSlideThrill * config.Slide.ThrillAppealFactor)
+    end
     return math.clamp(score, 0, config.Progression.MaxAppeal)
 end
 
@@ -1060,20 +1131,21 @@ function Blueprint.create()
             },
         },
         slides = {
-            { color = 1, points = {
-                { x = -6, z = 1, height = 36 }, { x = -8, z = -3, height = 29 },
-                { x = -5, z = -7, height = 18 }, { x = -2, z = -5, height = 10 },
+            { color = 1, profile = "tube", points = {
+                { x = -6, z = 1, height = 52 }, { x = -8, z = -2, height = 44 },
+                { x = -7, z = -5, height = 36 }, { x = -5, z = -7, height = 26 },
+                { x = -2, z = -6, height = 16 }, { x = -4, z = -3, height = 8 },
                 { x = -4, z = -1, height = 2 },
             } },
-            { color = 2, points = {
+            { color = 2, profile = "open", points = {
                 { x = 6, z = 1, height = 32 }, { x = 8, z = -4, height = 23 },
                 { x = 5, z = -8, height = 15 }, { x = 2, z = -5, height = 8 },
                 { x = 4, z = -1, height = 2 },
             } },
-            { color = 4, points = {
-                { x = 0, z = -3, height = 44 }, { x = -2, z = -7, height = 32 },
-                { x = 1, z = -9, height = 20 }, { x = 4, z = -7, height = 10 },
-                { x = 0, z = -5, height = 2 },
+            { color = 4, profile = "glass", points = {
+                { x = 0, z = -3, height = 58 }, { x = -2, z = -6, height = 46 },
+                { x = 1, z = -8, height = 34 }, { x = 3, z = -7, height = 22 },
+                { x = 2, z = -5, height = 12 }, { x = 0, z = -5, height = 2 },
             } },
         },
     }
@@ -1083,6 +1155,174 @@ return Blueprint
         </Properties>
       </Item>
       <Item class="ModuleScript" referent="9">
+        <Properties>
+          <string name="Name">SlideGeometry</string>
+          <string name="Source"><![CDATA[--[[
+    Pure slide metrics: continuity checks and thrill rating for economy/appeal.
+]]
+
+local SlideGeometry = {}
+
+local function clamp(value, low, high)
+    return math.max(low, math.min(high, value))
+end
+
+function SlideGeometry.worldPoint(originX, sample, cellSize)
+    return {
+        x = originX + sample.x * cellSize,
+        y = sample.height,
+        z = sample.z * cellSize,
+    }
+end
+
+function SlideGeometry.sampleDistance3D(a, b, cellSize)
+    return math.sqrt(((b.x - a.x) * cellSize) ^ 2 + (b.height - a.height) ^ 2 + ((b.z - a.z) * cellSize) ^ 2)
+end
+
+function SlideGeometry.maxSampleStep(samples, cellSize)
+    local maxStep = 0
+    for index = 2, #samples do
+        local step = SlideGeometry.sampleDistance3D(samples[index - 1], samples[index], cellSize)
+        if step > maxStep then
+            maxStep = step
+        end
+    end
+    return maxStep
+end
+
+function SlideGeometry.maxJointGap(samples, cellSize, overlap)
+    overlap = overlap or 0
+    local maxGap = 0
+    for index = 2, #samples do
+        local dist = SlideGeometry.sampleDistance3D(samples[index - 1], samples[index], cellSize)
+        local gap = dist - overlap
+        if gap > maxGap then
+            maxGap = gap
+        end
+    end
+    return maxGap
+end
+
+function SlideGeometry.thrillStats(samples, cellSize, config)
+    local slideConfig = config.Slide
+    if #samples < 2 then
+        return {
+            length = 0,
+            drop = 0,
+            maxSpeed = 0,
+            thrill = 0,
+            valid = false,
+        }
+    end
+
+    local length = 0
+    local drop = math.max(0, samples[1].height - samples[#samples].height)
+    local maxSpeed = 0
+    local turnScore = 0
+    local airtimeScore = 0
+
+    for index = 2, #samples do
+        local a, b = samples[index - 1], samples[index]
+        local dist = SlideGeometry.sampleDistance3D(a, b, cellSize)
+        length += dist
+        local dh = a.height - b.height
+        if dist > 0.001 then
+            local slope = dh / dist
+            local speed = math.sqrt(math.max(0, 2 * slideConfig.Gravity * dh + slope * slope * slideConfig.SpeedPrior ^ 2))
+            if speed > maxSpeed then
+                maxSpeed = speed
+            end
+            if slope > slideConfig.AirtimeSlope then
+                airtimeScore += dist * slope
+            end
+        end
+        if index >= 3 then
+            local prev, current, next = samples[index - 2], a, b
+            local v1x, v1z = (current.x - prev.x) * cellSize, (current.z - prev.z) * cellSize
+            local v2x, v2z = (next.x - current.x) * cellSize, (next.z - current.z) * cellSize
+            local m1 = math.sqrt(v1x * v1x + v1z * v1z)
+            local m2 = math.sqrt(v2x * v2x + v2z * v2z)
+            if m1 > 0.01 and m2 > 0.01 then
+                local dot = clamp((v1x * v2x + v1z * v2z) / (m1 * m2), -1, 1)
+                turnScore += math.acos(dot) * m2
+            end
+        end
+    end
+
+    local bankScore = 0
+    for _, sample in samples do
+        bankScore += math.abs(sample.bank or 0)
+    end
+    bankScore /= math.max(1, #samples)
+
+    local thrill = length * slideConfig.ThrillLengthWeight
+        + drop * slideConfig.ThrillDropWeight
+        + maxSpeed * slideConfig.ThrillSpeedWeight
+        + turnScore * slideConfig.ThrillTurnWeight
+        + airtimeScore * slideConfig.ThrillAirtimeWeight
+        + bankScore * slideConfig.ThrillBankWeight
+    thrill = math.floor(thrill + 0.5)
+
+    local maxStep = SlideGeometry.maxSampleStep(samples, cellSize)
+    local valid = maxStep <= slideConfig.MaxSampleStep + 0.05
+
+    return {
+        length = length,
+        drop = drop,
+        maxSpeed = maxSpeed,
+        thrill = thrill,
+        valid = valid,
+        maxStep = maxStep,
+    }
+end
+
+function SlideGeometry.payoutMultiplier(stats, config)
+    local factor = config.Slide.ThrillPayoutFactor
+    return 1 + math.min(config.Slide.ThrillPayoutCap, (stats.thrill or 0) * factor)
+end
+
+function SlideGeometry.appealFromThrill(stats, config)
+    return math.min(config.Slide.ThrillAppealCap, math.floor((stats.thrill or 0) * config.Slide.ThrillAppealFactor))
+end
+
+return SlideGeometry
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="10">
+        <Properties>
+          <string name="Name">SlideRender</string>
+          <string name="Source"><![CDATA[--[[
+    Shared slide rendering helpers (Roblox types used; tests stub Color3/Enum if needed).
+]]
+
+local SlideRender = {}
+
+function SlideRender.profileDef(config, profileId)
+    return config.Slide.Profiles[profileId] or config.Slide.Profiles.open
+end
+
+function SlideRender.segmentCFrame(a, b, bankDegrees)
+    local midpoint = (a + b) / 2
+    local look = CFrame.lookAt(a, b)
+    if math.abs(bankDegrees or 0) > 0.01 then
+        look = look * CFrame.Angles(0, 0, math.rad(bankDegrees))
+    end
+    return look, (b - a).Magnitude
+end
+
+function SlideRender.isSlideSurface(partName)
+    return partName == "Slide floor"
+        or partName == "Slide wall"
+        or partName == "Tube shell"
+        or partName == "Tube trim"
+end
+
+return SlideRender
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">SlideTrack</string>
           <string name="Source"><![CDATA[local SlideTrack = {}
@@ -1098,13 +1338,58 @@ local function curve(a, b, c, d, t)
         + (-a + 3 * b - 3 * c + d) * t3)
 end
 
--- The same sampled centerline drives the draft preview, geometry, and riders.
-function SlideTrack.sample(points, cellSize, subdivisions, bounds)
+local function maxHeight(config)
+    return config and config.Slide and config.Slide.MaxHeight or 48
+end
+
+local function heightStep(config, coarse)
+    if not config or not config.Slide then
+        return coarse and 4 or 4
+    end
+    return coarse and config.Slide.HeightStepCoarse or config.Slide.HeightStepFine
+end
+
+local function applyBanking(samples, points, steps, cellSize)
+    for index = 2, #samples - 1 do
+        local prev = samples[index - 1]
+        local current = samples[index]
+        local next = samples[index + 1]
+        local v1x = (current.x - prev.x) * cellSize
+        local v1z = (current.z - prev.z) * cellSize
+        local v2x = (next.x - current.x) * cellSize
+        local v2z = (next.z - current.z) * cellSize
+        local m1 = math.sqrt(v1x * v1x + v1z * v1z)
+        local m2 = math.sqrt(v2x * v2x + v2z * v2z)
+        local bank = 0
+        if m1 > 0.05 and m2 > 0.05 then
+            local cross = v1x * v2z - v1z * v2x
+            local dot = clamp((v1x * v2x + v1z * v2z) / (m1 * m2), -1, 1)
+            local turn = math.acos(dot)
+            bank = clamp(math.deg(turn) * (cross >= 0 and 1 or -1) * 0.55, -32, 32)
+        end
+        current.bank = bank
+    end
+    if #samples > 0 then
+        samples[1].bank = samples[2] and samples[2].bank or 0
+        samples[#samples].bank = samples[#samples - 1] and samples[#samples - 1].bank or 0
+    end
+    for pointIndex, node in points do
+        if type(node.bank) == "number" and node.bank == node.bank then
+            local sampleIndex = (pointIndex - 1) * steps + 1
+            if samples[sampleIndex] then
+                samples[sampleIndex].bank = clamp(node.bank, -40, 40)
+            end
+        end
+    end
+end
+
+function SlideTrack.sample(points, cellSize, subdivisions, bounds, config)
     if #points == 0 then
         return {}, 0
     end
     if #points == 1 then
-        return { { x = points[1].x, z = points[1].z, height = points[1].height or 24 } }, 0
+        local startHeight = points[1].height or 24
+        return { { x = points[1].x, z = points[1].z, height = startHeight, bank = 0 } }, 0
     end
     local samples = {}
     local steps = subdivisions or 4
@@ -1134,12 +1419,11 @@ function SlideTrack.sample(points, cellSize, subdivisions, bounds)
         distance += math.sqrt((b.x - a.x) ^ 2 + (b.z - a.z) ^ 2) * cellSize
         b.distance = distance
     end
+    local defaultTower = config and config.Slide and math.min(36, maxHeight(config) * 0.45) or 24
     for _, sample in samples do
-        sample.height = distance > 0 and 24 - 22 * sample.distance / distance or 24
+        sample.height = distance > 0 and defaultTower + (2 - defaultTower) * sample.distance / distance or defaultTower
     end
     samples[#samples].height = 2
-    -- Interpolate custom heights without overshoot. Missing heights retain the
-    -- legacy automatic descent, so existing saved parks still load unchanged.
     for index = 1, #points - 1 do
         local firstIndex = (index - 1) * steps + 1
         local lastIndex = index * steps + 1
@@ -1152,6 +1436,8 @@ function SlideTrack.sample(points, cellSize, subdivisions, bounds)
             samples[sampleIndex].height = startHeight + (endHeight - startHeight) * t
         end
     end
+    applyBanking(samples, points, steps, cellSize)
+
     local length = 0
     for index = 2, #samples do
         local a, b = samples[index - 1], samples[index]
@@ -1161,40 +1447,99 @@ function SlideTrack.sample(points, cellSize, subdivisions, bounds)
     return samples, length
 end
 
-function SlideTrack.validHeight(height, isFinish)
+function SlideTrack.validHeight(height, isFinish, config)
+    local ceiling = maxHeight(config)
     return height == nil or (type(height) == "number" and height == height
-        and height >= 2 and height <= 48 and (not isFinish or height == 2))
+        and height >= 2 and height <= ceiling and (not isFinish or height == 2))
 end
 
--- Freeze the current profile before changing one point so other heights stay put.
-function SlideTrack.adjustHeight(points, index, direction, cellSize, subdivisions, bounds)
+function SlideTrack.adjustHeight(points, index, direction, cellSize, subdivisions, bounds, config, coarse)
     if not points[index] or (#points > 1 and index == #points) then
         return false
     end
-    local samples = SlideTrack.sample(points, cellSize, subdivisions, bounds)
+    local samples = SlideTrack.sample(points, cellSize, subdivisions, bounds, config)
+    local steps = subdivisions or 4
     for pointIndex, node in points do
-        node.height = samples[(pointIndex - 1) * subdivisions + 1].height
+        node.height = samples[(pointIndex - 1) * steps + 1].height
     end
     local node = points[index]
-    local height = clamp(node.height + direction * cellSize, 2, 48)
+    local delta = heightStep(config, coarse) * direction
+    local height = clamp(node.height + delta, 2, maxHeight(config))
     local changed = height ~= node.height
     node.height = height
     return changed
 end
 
-function SlideTrack.canMove(points, index, x, z, bounds)
+function SlideTrack.adjustBank(points, index, direction)
+    if not points[index] or index == #points then
+        return false
+    end
+    local node = points[index]
+    local bank = clamp((node.bank or 0) + direction * 4, -40, 40)
+    local changed = bank ~= (node.bank or 0)
+    node.bank = bank
+    return changed
+end
+
+function SlideTrack.canMove(points, index, x, z, bounds, config)
     if not points[index] or type(x) ~= "number" or type(z) ~= "number"
         or x % 1 ~= 0 or z % 1 ~= 0 or x < bounds.MinCell or x > bounds.MaxCell
         or z < bounds.MinCell or z > bounds.MaxCell then
         return false
     end
+    local minSpacing = config and config.Slide and config.Slide.MinPointSpacing or 2
+    local maxSpacing = config and config.Slide and config.Slide.MaxPointSpacing or 8
     for otherIndex, node in points do
         if otherIndex ~= index and node.x == x and node.z == z then
             return false
         end
         if math.abs(otherIndex - index) == 1 then
             local spacing = math.sqrt((node.x - x) ^ 2 + (node.z - z) ^ 2)
-            if spacing < 2 or spacing > 8 then
+            if spacing < minSpacing or spacing > maxSpacing then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+function SlideTrack.validatePoints(points, config, maxPoints)
+    if type(points) ~= "table" or #points < config.MinSlidePoints then
+        return false
+    end
+    if #points > (maxPoints or config.MaxSlidePoints) then
+        return false
+    end
+    local bounds = config
+    local seen = {}
+    for index = 1, #points do
+        local node = points[index]
+        if type(node) ~= "table" or type(node.x) ~= "number" or type(node.z) ~= "number" then
+            return false
+        end
+        if node.x % 1 ~= 0 or node.z % 1 ~= 0 then
+            return false
+        end
+        if node.x < bounds.MinCell or node.x > bounds.MaxCell or node.z < bounds.MinCell or node.z > bounds.MaxCell then
+            return false
+        end
+        if not SlideTrack.validHeight(node.height, index == #points, config) then
+            return false
+        end
+        if node.bank and (type(node.bank) ~= "number" or node.bank ~= node.bank or node.bank < -40 or node.bank > 40) then
+            return false
+        end
+        local key = node.x .. ":" .. node.z
+        if seen[key] then
+            return false
+        end
+        seen[key] = true
+        if index > 1 then
+            local previous = points[index - 1]
+            local spacing = math.sqrt((node.x - previous.x) ^ 2 + (node.z - previous.z) ^ 2)
+            local minSpacing = config.Slide.MinPointSpacing
+            local maxSpacing = config.Slide.MaxPointSpacing
+            if spacing < minSpacing or spacing > maxSpacing then
                 return false
             end
         end
@@ -1208,11 +1553,11 @@ return SlideTrack
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="10">
+  <Item class="ServerScriptService" referent="12">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="11">
+    <Item class="Script" referent="13">
       <Properties>
         <string name="Name">Park</string>
         <token name="RunContext">0</token>
@@ -1228,6 +1573,9 @@ local Grid = require(shared:WaitForChild("Grid"))
 local SlideTrack = require(shared:WaitForChild("SlideTrack"))
 local Progression = require(shared:WaitForChild("Progression"))
 local LazyRiver = require(shared:WaitForChild("LazyRiver"))
+local SlideGeometry = require(shared:WaitForChild("SlideGeometry"))
+local SlideRender = require(shared:WaitForChild("SlideRender"))
+local SlideRenderer = require(script.Parent:WaitForChild("SlideRenderer"))
 
 local remotes = Instance.new("Folder")
 remotes.Name = "WataPakRemotes"
@@ -1322,7 +1670,7 @@ end
 
 local function slidePositions(plot, slide)
     local positions = {}
-    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config)
+    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config, Config)
     for _, sample in samples do
         table.insert(positions, point(plot, sample.x, sample.z, sample.height))
     end
@@ -1435,65 +1783,30 @@ local function ridePlayer(plot, slide, player)
 end
 
 local function renderSlide(plot, slide)
-    local model = Instance.new("Model")
-    model.Name = "Custom slide " .. slide.id
-    model:SetAttribute("SlideId", slide.id)
-    model.Parent = plot.builds
-    slide.model = model
+    SlideRenderer.render({
+        plot = plot,
+        slide = slide,
+        Config = Config,
+        SlideTrack = SlideTrack,
+        SlideRender = SlideRender,
+        SlideGeometry = SlideGeometry,
+        part = part,
+        label = label,
+        paletteColor = paletteColor,
+        point = point,
+        onRide = function(rider)
+            ridePlayer(plot, slide, rider)
+        end,
+    })
+end
 
-    local positions = slidePositions(plot, slide)
-    local color = paletteColor(slide.color)
-    local first = positions[1]
-    local tower = part(model, "Tower", Vector3.new(3.5, first.Y - 0.4, 3.5),
-        CFrame.new(first.X, first.Y / 2, first.Z), Color3.fromRGB(246, 246, 233))
-    tower:SetAttribute("SlideId", slide.id)
-    local platform = part(model, "Start platform", Vector3.new(8, 0.8, 8),
-        CFrame.new(first), Color3.fromRGB(28, 138, 159))
-    platform:SetAttribute("SlideId", slide.id)
-    local pad = part(model, "Ride here", Vector3.new(6, 0.5, 6),
-        CFrame.new(first.X, 0.45, first.Z), Color3.fromRGB(255, 206, 92))
-    pad:SetAttribute("SlideId", slide.id)
-    label(pad, "RIDE SLIDE", 130, 34)
-
-    local prompt = Instance.new("ProximityPrompt")
-    prompt.ActionText = "Ride"
-    prompt.ObjectText = "Custom waterslide"
-    prompt.KeyboardKeyCode = Enum.KeyCode.E
-    prompt.MaxActivationDistance = 11
-    prompt.RequiresLineOfSight = false
-    prompt.Parent = pad
-
-    prompt.Triggered:Connect(function(rider)
-        ridePlayer(plot, slide, rider)
-    end)
-
-    for index = 2, #positions do
-        local a = positions[index - 1]
-        local b = positions[index]
-        local length = (b - a).Magnitude
-        local frame = CFrame.lookAt((a + b) / 2, b)
-        local floor = part(model, "Slide floor", Vector3.new(6.2, 0.5, length + 0.3), frame, color)
-        floor:SetAttribute("SlideId", slide.id)
-        for side = -1, 1, 2 do
-            local rail = part(model, "Slide wall", Vector3.new(0.45, 2.6, length + 0.3),
-                frame * CFrame.new(side * 3, 1.25, 0), color)
-            rail:SetAttribute("SlideId", slide.id)
-        end
+local function slideRideMultiplier(slide)
+    if slide.stats then
+        return SlideGeometry.payoutMultiplier(slide.stats, Config)
     end
-
-    for index = 1 + Config.SlideCurveSteps, #positions - 1, Config.SlideCurveSteps do
-        local position = positions[index]
-        local support = part(model, "Slide support", Vector3.new(1.5, position.Y, 1.5),
-            CFrame.new(position.X, position.Y / 2, position.Z), Color3.fromRGB(236, 240, 228))
-        support:SetAttribute("SlideId", slide.id)
-    end
-
-    local finish = positions[#positions]
-    local pool = part(model, "Splash pool", Vector3.new(10, 0.4, 10),
-        CFrame.new(finish.X, 0.25, finish.Z), Color3.fromRGB(42, 183, 226), Enum.Material.Glass)
-    pool.Transparency = 0.18
-    pool:SetAttribute("SlideId", slide.id)
-    pool:SetAttribute("SplashAnchor", true)
+    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config, Config)
+    local stats = SlideGeometry.thrillStats(samples, Config.CellSize, Config)
+    return SlideGeometry.payoutMultiplier(stats, Config)
 end
 
 local function renderRiver(plot, river)
@@ -1535,37 +1848,31 @@ local function renderRiver(plot, river)
     end
 end
 
-local function validateSlidePoints(points)
-    if type(points) ~= "table" or #points < Config.MinSlidePoints or #points > Config.MaxSlidePoints then
-        return false
+local function validateSlidePoints(points, plot)
+    local maxPoints = plot and Config.maxSlidePoints(parkLevel(plot)) or Config.MaxSlidePoints
+    return SlideTrack.validatePoints(points, Config, maxPoints)
+end
+
+local function normalizeProfile(profileId, plot)
+    local profile = type(profileId) == "string" and profileId or "open"
+    if not Config.Slide.Profiles[profile] then
+        profile = "open"
     end
-    local seen = {}
-    for index = 1, #points do
-        local node = points[index]
-        if type(node) ~= "table" or not validCell(node.x, node.z)
-            or not SlideTrack.validHeight(node.height, index == #points) then
-            return false
-        end
-        local key = Grid.key(node.x, node.z)
-        if seen[key] then
-            return false
-        end
-        seen[key] = true
-        if index > 1 then
-            local previous = points[index - 1]
-            local distance = math.sqrt((node.x - previous.x) ^ 2 + (node.z - previous.z) ^ 2)
-            if distance < 2 or distance > 8 then
-                return false
-            end
-        end
+    if plot and not Config.slideProfileUnlocked(profile, parkLevel(plot)) and not showcase then
+        profile = "open"
     end
-    return true
+    return profile
 end
 
 local function copySlidePoints(points)
     local clean = {}
     for index = 1, #points do
-        clean[index] = { x = points[index].x, z = points[index].z, height = points[index].height }
+        clean[index] = {
+            x = points[index].x,
+            z = points[index].z,
+            height = points[index].height,
+            bank = points[index].bank,
+        }
     end
     return clean
 end
@@ -1693,6 +2000,8 @@ local function sendState(plot, message, clearDraft)
             id = slide.id,
             points = slide.points,
             color = slide.color,
+            profile = slide.profile or "open",
+            thrill = slide.stats and slide.stats.thrill or 0,
         })
     end
     local riverDetails = {}
@@ -1704,6 +2013,15 @@ local function sendState(plot, message, clearDraft)
         })
     end
     local snapshot = plotSnapshot(plot)
+    if #plot.slides > 0 then
+        local thrillSum = 0
+        for _, built in plot.slides do
+            thrillSum += built.stats and built.stats.thrill or 0
+        end
+        snapshot.avgSlideThrill = thrillSum / #plot.slides
+    else
+        snapshot.avgSlideThrill = 0
+    end
     local levelInfo = Progression.levelInfo(plot.progression.xp, Config)
     local appeal = Progression.appeal(snapshot, Config)
     if plot.lastSentLevel and levelInfo.level > plot.lastSentLevel then
@@ -1740,6 +2058,12 @@ local function sendState(plot, message, clearDraft)
         upgrades = Progression.upgradeSnapshot(plot.progression, levelInfo.level, Config),
         catalog = Progression.catalogEntries(levelInfo.level, Config),
         ticketBonus = Progression.ticketBonus(plot.progression, Config),
+        maxSlidePoints = Config.maxSlidePoints(levelInfo.level),
+        profileUnlocks = {
+            open = true,
+            tube = Config.slideProfileUnlocked("tube", levelInfo.level),
+            glass = Config.slideProfileUnlocked("glass", levelInfo.level),
+        },
     })
 end
 
@@ -1751,7 +2075,11 @@ local function serialize(plot)
     end
     local slides = {}
     for _, slide in plot.slides do
-        table.insert(slides, { points = slide.points, color = slide.color })
+        table.insert(slides, {
+            points = slide.points,
+            color = slide.color,
+            profile = slide.profile or "open",
+        })
     end
     local rivers = {}
     for _, river in plot.rivers do
@@ -1862,12 +2190,13 @@ local function restore(plot, data)
     end
     if type(data.slides) == "table" then
         for _, entry in data.slides do
-            if type(entry) == "table" and validateSlidePoints(entry.points)
+            if type(entry) == "table" and validateSlidePoints(entry.points, plot)
                 and #plot.slides < Config.MaxSlides then
                 local slide = {
                     id = plot.nextSlideId,
                     points = copySlidePoints(entry.points),
                     color = Config.Palette[entry.color] and entry.color or 1,
+                    profile = normalizeProfile(entry.profile, plot),
                 }
                 plot.nextSlideId += 1
                 table.insert(plot.slides, slide)
@@ -2070,7 +2399,8 @@ local function spawnGuest(plot)
                     slide.guestRiders = math.max(0, (slide.guestRiders or 1) - 1)
                     if plot.active and guest.Parent and slide.model.Parent then
                         local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
-                        local ridePay = Progression.ridePayout(plot.progression, Config, hadSnack)
+                        local ridePay = math.floor(Progression.ridePayout(plot.progression, Config, hadSnack)
+                            * slideRideMultiplier(slide))
                         plot.cash += ridePay
                         plot.riders += 1
                         Progression.recordEarnings(plot.progression, ridePay, Config)
@@ -2247,9 +2577,10 @@ local function addSlide(plot, payload)
         end
         return "This prototype supports up to four slides.", false
     end
-    if not validateSlidePoints(payload.points) then
-        return "Use 3–7 points, spaced 8–32 studs apart.", false
+    if not validateSlidePoints(payload.points, plot) then
+        return "Invalid slide path. Check spacing, heights, and point count.", false
     end
+    local profile = normalizeProfile(payload.profile, plot)
     local first = payload.points[1]
     if plot.cells[Grid.key(first.x, first.z)] then
         return "The slide tower needs an empty tile.", false
@@ -2270,6 +2601,7 @@ local function addSlide(plot, payload)
         id = plot.nextSlideId,
         points = copySlidePoints(payload.points),
         color = color,
+        profile = profile,
     }
     plot.nextSlideId += 1
     table.insert(plot.slides, slide)
@@ -2296,8 +2628,8 @@ local function updateSlide(plot, payload)
     if (slide.riders or 0) + (slide.guestRiders or 0) > 0 then
         return "Wait until riders finish before editing this slide.", false
     end
-    if not validateSlidePoints(payload.points) then
-        return "Use 3–7 points, spaced 8–32 studs apart.", false
+    if not validateSlidePoints(payload.points, plot) then
+        return "Invalid slide path. Check spacing, heights, and point count.", false
     end
     local first = payload.points[1]
     if plot.cells[Grid.key(first.x, first.z)] then
@@ -2319,6 +2651,7 @@ local function updateSlide(plot, payload)
     slide.model:Destroy()
     slide.points = copySlidePoints(payload.points)
     slide.color = payload.color
+    slide.profile = normalizeProfile(payload.profile or slide.profile, plot)
     renderSlide(plot, slide)
     plot.lastEditedSlideId = slide.id
     plot.open = plot.open and parkHasReadyAttraction(plot)
@@ -2451,11 +2784,7 @@ actions.OnServerEvent:Connect(function(player, payload)
         local slide = isGridNumber(payload.slideId) and findSlide(plot, payload.slideId) or nil
         if slide and isGridNumber(payload.color) and Config.Palette[payload.color] then
             slide.color = payload.color
-            for _, item in slide.model:GetDescendants() do
-                if item:IsA("BasePart") and (item.Name == "Slide floor" or item.Name == "Slide wall") then
-                    item.Color = paletteColor(slide.color)
-                end
-            end
+            SlideRenderer.recolorSlide(slide, slide.color, paletteColor)
             plot.dirty = true
             message = "Slide color updated."
         else
@@ -2550,7 +2879,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="12">
+    <Item class="ModuleScript" referent="14">
       <Properties>
         <string name="Name">ShowcaseScenery</string>
         <string name="Source"><![CDATA[local RunService = game:GetService("RunService")
@@ -2719,16 +3048,164 @@ return Scenery
 ]]></string>
       </Properties>
     </Item>
+    <Item class="ModuleScript" referent="15">
+      <Properties>
+        <string name="Name">SlideRenderer</string>
+        <string name="Source"><![CDATA[local SlideRenderer = {}
+
+local function trackMaterial(profileId)
+    if profileId == "glass" then
+        return Enum.Material.Glass
+    end
+    return Enum.Material.SmoothPlastic
+end
+
+function SlideRenderer.render(context)
+    local plot = context.plot
+    local slide = context.slide
+    local Config = context.Config
+    local SlideTrack = context.SlideTrack
+    local SlideRender = context.SlideRender
+    local part = context.part
+    local label = context.label
+    local paletteColor = context.paletteColor
+    local point = context.point
+
+    if slide.model then
+        slide.model:Destroy()
+    end
+
+    local model = Instance.new("Model")
+    model.Name = "Custom slide " .. slide.id
+    model:SetAttribute("SlideId", slide.id)
+    model:SetAttribute("SlideProfile", slide.profile or "open")
+    model.Parent = plot.builds
+    slide.model = model
+
+    local profileId = slide.profile or "open"
+    local profile = SlideRender.profileDef(Config, profileId)
+    local color = paletteColor(slide.color)
+    local trim = Color3.fromRGB(236, 246, 250)
+    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config, Config)
+    local positions = {}
+    for _, sample in samples do
+        table.insert(positions, point(plot, sample.x, sample.z, sample.height))
+    end
+    slide.samples = samples
+    slide.stats = context.SlideGeometry.thrillStats(samples, Config.CellSize, Config)
+
+    local first = positions[1]
+    local towerHeight = math.max(8, first.Y)
+    local tower = part(model, "Tower shell", Vector3.new(7, towerHeight, 7),
+        CFrame.new(first.X, towerHeight / 2, first.Z), Color3.fromRGB(248, 248, 240))
+    tower:SetAttribute("SlideId", slide.id)
+    local towerAccent = part(model, "Tower accent", Vector3.new(7.4, 0.6, 7.4),
+        CFrame.new(first.X, towerHeight - 0.2, first.Z), Color3.fromRGB(28, 138, 159))
+    towerAccent:SetAttribute("SlideId", slide.id)
+
+    for step = 1, 5 do
+        local stair = part(model, "Tower stair", Vector3.new(2.8, 0.45, 1.2),
+            CFrame.new(first.X + 4.2, step * 0.9, first.Z - 3 + step * 0.55), Color3.fromRGB(210, 210, 198))
+        stair:SetAttribute("SlideId", slide.id)
+    end
+
+    local platform = part(model, "Start platform", Vector3.new(9, 0.85, 9),
+        CFrame.new(first), Color3.fromRGB(28, 138, 159))
+    platform:SetAttribute("SlideId", slide.id)
+    local pad = part(model, "Ride here", Vector3.new(6.5, 0.55, 6.5),
+        CFrame.new(first.X, first.Y + 0.15, first.Z), Color3.fromRGB(255, 206, 92))
+    pad:SetAttribute("SlideId", slide.id)
+    label(pad, "RIDE SLIDE", 130, 34)
+
+    local prompt = Instance.new("ProximityPrompt")
+    prompt.ActionText = "Ride"
+    prompt.ObjectText = profile.name or "Waterslide"
+    prompt.KeyboardKeyCode = Enum.KeyCode.E
+    prompt.MaxActivationDistance = 11
+    prompt.RequiresLineOfSight = false
+    prompt.Parent = pad
+    prompt.Triggered:Connect(function(rider)
+        context.onRide(rider)
+    end)
+
+    local overlap = Config.Slide.SegmentOverlap
+    for index = 2, #positions do
+        local a, b = positions[index - 1], positions[index]
+        local bank = samples[index].bank or 0
+        local segFrame, length = SlideRender.segmentCFrame(a, b, bank)
+        local segLength = length + overlap
+
+        if profileId == "open" then
+            local floor = part(model, "Slide floor", Vector3.new(profile.width, profile.floorThickness, segLength),
+                segFrame, color, Enum.Material.SmoothPlastic)
+            floor:SetAttribute("SlideId", slide.id)
+            for side = -1, 1, 2 do
+                local wall = part(model, "Slide wall", Vector3.new(0.55, profile.wallHeight, segLength),
+                    segFrame * CFrame.new(side * (profile.width / 2 - 0.15), profile.wallHeight / 2 - 0.1, 0), color)
+                wall:SetAttribute("SlideId", slide.id)
+            end
+        else
+            local tubeFrame = segFrame * CFrame.Angles(0, math.pi / 2, 0)
+            local tube = part(model, "Tube shell", Vector3.new(segLength, profile.diameter, profile.diameter),
+                tubeFrame, color, trackMaterial(profileId))
+            tube.Shape = Enum.PartType.Cylinder
+            tube.Transparency = profile.transparency or 0
+            tube:SetAttribute("SlideId", slide.id)
+            local ring = part(model, "Tube trim", Vector3.new(segLength, profile.diameter + 0.2, profile.diameter + 0.2),
+                tubeFrame, trim, Enum.Material.Neon)
+            ring.Shape = Enum.PartType.Cylinder
+            ring.Transparency = profileId == "glass" and 0.25 or 0
+            ring:SetAttribute("SlideId", slide.id)
+        end
+    end
+
+    for index = 1, #positions - 1, math.max(3, math.floor(#positions / 8)) do
+        local position = positions[index]
+        if position.Y > 4 then
+            local support = part(model, "Slide support", Vector3.new(1.35, position.Y, 1.35),
+                CFrame.new(position.X, position.Y / 2, position.Z), Color3.fromRGB(236, 240, 228))
+            support:SetAttribute("SlideId", slide.id)
+        end
+    end
+
+    local finish = positions[#positions]
+    local poolRim = part(model, "Splash rim", Vector3.new(13, 0.65, 13),
+        CFrame.new(finish.X, 0.45, finish.Z), Color3.fromRGB(255, 255, 255))
+    poolRim:SetAttribute("SlideId", slide.id)
+    local pool = part(model, "Splash pool", Vector3.new(11, 0.5, 11),
+        CFrame.new(finish.X, 0.22, finish.Z), Color3.fromRGB(42, 183, 226), Enum.Material.Glass)
+    pool.Transparency = 0.12
+    pool:SetAttribute("SlideId", slide.id)
+    pool:SetAttribute("SplashAnchor", true)
+end
+
+function SlideRenderer.recolorSlide(slide, color, paletteColor)
+    if not slide.model then
+        return
+    end
+    local tint = paletteColor(slide.color)
+    for _, item in slide.model:GetDescendants() do
+        if item:IsA("BasePart") and (item.Name == "Slide floor" or item.Name == "Slide wall"
+            or item.Name == "Tube shell") then
+            item.Color = tint
+        end
+    end
+end
+
+return SlideRenderer
+]]></string>
+      </Properties>
+    </Item>
   </Item>
-  <Item class="StarterPlayer" referent="13">
+  <Item class="StarterPlayer" referent="16">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="14">
+    <Item class="StarterPlayerScripts" referent="17">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="15">
+      <Item class="LocalScript" referent="18">
         <Properties>
           <string name="Name">GameFeel</string>
           <string name="Source"><![CDATA[local Players = game:GetService("Players")
@@ -2761,6 +3238,7 @@ local function playSound(name, volume)
     local sound = Instance.new("Sound")
     sound.SoundId = id
     sound.Volume = volume or 0.45
+    sound.Looped = name == "AmbientWater" or name == "CrowdLoop"
     sound.Parent = SoundService
     sound:Play()
     sound.Ended:Connect(function()
@@ -2961,7 +3439,7 @@ end)
 ]]></string>
         </Properties>
       </Item>
-      <Item class="LocalScript" referent="16">
+      <Item class="LocalScript" referent="19">
         <Properties>
           <string name="Name">Park</string>
           <string name="Source"><![CDATA[local Players = game:GetService("Players")
@@ -2980,6 +3458,7 @@ local Grid = require(ReplicatedStorage.Shared:WaitForChild("Grid"))
 local BuildCamera = require(ReplicatedStorage.Shared:WaitForChild("BuildCamera"))
 local SlideTrack = require(ReplicatedStorage.Shared:WaitForChild("SlideTrack"))
 local LazyRiver = require(ReplicatedStorage.Shared:WaitForChild("LazyRiver"))
+local SlideGeometry = require(ReplicatedStorage.Shared:WaitForChild("SlideGeometry"))
 local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
 local actions = remotes:WaitForChild("Actions")
 local updates = remotes:WaitForChild("Updates")
@@ -3000,6 +3479,10 @@ local currentTool = "Entrance"
 local selectedColor = 1
 local slideDraft = {}
 local riverDraft = {}
+local selectedProfile = "open"
+local slideUndoStack = {}
+local maxSlidePointsClient = Config.MaxSlidePoints
+local profileUnlocksClient = { open = true, tube = false, glass = false }
 local slideDetails = {}
 local selectedSlideId = nil
 local draggingSlidePoint = nil
@@ -3221,7 +3704,7 @@ local function refreshBuildLocks()
     end
 end
 
-local right = makeFrame(gui, "Slide Lab", UDim2.fromOffset(214, 282), UDim2.new(1, -226, 0, 102), navy)
+local right = makeFrame(gui, "Slide Lab", UDim2.fromOffset(214, 430), UDim2.new(1, -226, 0, 102), navy)
 makeLabel(right, "Heading", "SLIDE LAB", UDim2.fromOffset(185, 27), UDim2.fromOffset(14, 10), 15, aqua).Font = Enum.Font.GothamBold
 local draftLabel = makeLabel(right, "Draft", "Select Custom slide, then tap 3–7 points on your plot.",
     UDim2.new(1, -26, 0, 60), UDim2.fromOffset(14, 40), 13, pale)
@@ -3247,8 +3730,28 @@ local nextPointButton = makeButton(right, "Next point", "POINT ▶", UDim2.new(0
     UDim2.new(0.5, 4, 0, 322), panelColor)
 local raiseButton = makeButton(right, "Raise point", "RAISE +1 BLOCK", UDim2.new(1, -28, 0, 34),
     UDim2.fromOffset(14, 358), aqua)
-local lowerButton = makeButton(right, "Lower point", "LOWER −1 BLOCK", UDim2.new(1, -28, 0, 34),
+local lowerButton = makeButton(right, "Lower point", "LOWER −1 STUD", UDim2.new(0.5, -18, 0, 30),
     UDim2.fromOffset(14, 398), panelColor)
+local coarseRaiseButton = makeButton(right, "Coarse raise", "BLOCK +4", UDim2.new(0.5, -18, 0, 30),
+    UDim2.new(0.5, 4, 0, 398), panelColor)
+local coarseLowerButton = makeButton(right, "Coarse lower", "BLOCK −4", UDim2.new(0.5, -18, 0, 30),
+    UDim2.fromOffset(14, 434), panelColor)
+local bankLeftButton = makeButton(right, "Bank left", "BANK ◀", UDim2.new(0.5, -18, 0, 28),
+    UDim2.new(0.5, 4, 0, 434), panelColor)
+local bankRightButton = makeButton(right, "Bank right", "BANK ▶", UDim2.new(0.5, -18, 0, 28),
+    UDim2.fromOffset(14, 468), panelColor)
+local insertPointButton = makeButton(right, "Insert point", "INSERT", UDim2.new(0.5, -18, 0, 28),
+    UDim2.new(0.5, 4, 0, 468), panelColor)
+local deletePointButton = makeButton(right, "Delete point", "DELETE PT", UDim2.new(0.5, -18, 0, 28),
+    UDim2.fromOffset(14, 502), panelColor)
+local undoDraftButton = makeButton(right, "Undo draft", "UNDO", UDim2.new(0.5, -18, 0, 28),
+    UDim2.new(0.5, 4, 0, 502), navy)
+local profileOpenButton = makeButton(right, "Profile open", "FLUME", UDim2.fromOffset(14, 536), UDim2.new(0.32, -8, 0, 28), aqua)
+profileOpenButton.TextColor3 = navy
+local profileTubeButton = makeButton(right, "Profile tube", "TUBE", UDim2.new(0.34, 0, 0, 536), UDim2.new(0.32, -8, 0, 28), panelColor)
+local profileGlassButton = makeButton(right, "Profile glass", "GLASS", UDim2.new(0.66, 0, 0, 536), UDim2.new(0.32, -8, 0, 28), panelColor)
+raiseButton.Text = "RAISE +1 STUD"
+lowerButton.Text = "LOWER −1 STUD"
 raiseButton.TextColor3 = navy
 previousPointButton.TextSize = 11
 nextPointButton.TextSize = 11
@@ -3367,6 +3870,32 @@ local function clearStroke()
     strokeFolder:ClearAllChildren()
 end
 
+local function cloneDraft(points)
+    local copy = {}
+    for index, node in points do
+        copy[index] = { x = node.x, z = node.z, height = node.height, bank = node.bank }
+    end
+    return copy
+end
+
+local function pushSlideUndo()
+    table.insert(slideUndoStack, cloneDraft(slideDraft))
+    if #slideUndoStack > 24 then
+        table.remove(slideUndoStack, 1)
+    end
+end
+
+local function refreshProfileButtons()
+    profileOpenButton.BackgroundColor3 = selectedProfile == "open" and aqua or panelColor
+    profileOpenButton.TextColor3 = selectedProfile == "open" and navy or pale
+    profileTubeButton.BackgroundColor3 = selectedProfile == "tube" and aqua or panelColor
+    profileTubeButton.TextColor3 = selectedProfile == "tube" and navy or pale
+    profileGlassButton.BackgroundColor3 = selectedProfile == "glass" and aqua or panelColor
+    profileGlassButton.TextColor3 = selectedProfile == "glass" and navy or pale
+    profileTubeButton.BackgroundTransparency = profileUnlocksClient.tube and 0 or 0.45
+    profileGlassButton.BackgroundTransparency = profileUnlocksClient.glass and 0 or 0.45
+end
+
 local function note(words)
     toast.Text = words or ""
     if words and words ~= "" then
@@ -3390,13 +3919,17 @@ local function refreshSelections()
     local node = selectedDraftPoint and slideDraft[selectedDraftPoint]
     local isFinish = node and #slideDraft > 1 and selectedDraftPoint == #slideDraft
     if node then
-        local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config)
+        local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config, Config)
         local height = samples[(selectedDraftPoint - 1) * Config.SlideCurveSteps + 1].height
+        local bank = node.bank or 0
         pointLabel.Text = "Point " .. selectedDraftPoint .. " / " .. #slideDraft
             .. " · X " .. node.x .. " · Z " .. node.z .. "\n"
-            .. (isFinish and "Finish pool · fixed at ground" or string.format("Y %.1f studs · 1 block = 4 studs", height))
-        raiseButton.Active = not isFinish and height < 48
+            .. (isFinish and "Finish pool · fixed at ground"
+                or string.format("Y %.0f studs · bank %.0f°", height, bank))
+        raiseButton.Active = not isFinish and height < Config.Slide.MaxHeight
         lowerButton.Active = not isFinish and height > 2
+        coarseRaiseButton.Active = raiseButton.Active
+        coarseLowerButton.Active = lowerButton.Active
     else
         pointLabel.Text = "Place a slide point first.\nX / Z = ground · Y = height"
         raiseButton.Active = false
@@ -3428,11 +3961,12 @@ local function refreshSelections()
     previousPointButton.Visible = true
     nextPointButton.Visible = true
     finishButton.Text = selectedSlideId and "SAVE SLIDE" or "BUILD SLIDE"
+    refreshProfileButtons()
     if #slideDraft == 0 then
-        draftLabel.Text = "Place 3–7 points, or select Edit existing slide."
+        draftLabel.Text = "Place 3–" .. maxSlidePointsClient .. " points, or edit an existing slide."
     else
-        local _, length = SlideTrack.sample(slideDraft, Config.CellSize,
-            Config.SlideCurveSteps, Config)
+        local samples, length = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config, Config)
+        local stats = SlideGeometry.thrillStats(samples, Config.CellSize, Config)
         local heading = selectedSlideId and "Editing slide #" .. selectedSlideId or "New slide"
         local price = Config.SlidePrice(#slideDraft)
         local costText = "$" .. price
@@ -3447,9 +3981,9 @@ local function refreshSelections()
                 end
             end
         end
-        draftLabel.Text = heading .. " · " .. #slideDraft .. " points\n"
-            .. math.floor(length + 0.5) .. " studs · " .. costText
-            .. (mobileLayout and "" or "\nDrag points across ground. Raise / Lower changes height.")
+        draftLabel.Text = heading .. " · " .. selectedProfile:upper() .. " · " .. #slideDraft .. " pts\n"
+            .. math.floor(length + 0.5) .. " studs · drop " .. math.floor(stats.drop) .. " · thrill " .. stats.thrill
+            .. "\n" .. costText .. (stats.valid and " · path OK" or " · fix spacing/heights")
     end
 end
 
@@ -3515,7 +4049,9 @@ local function refreshDraftVisuals()
         refreshSelections()
         return
     end
-    local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config)
+    local samples, _ = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config, Config)
+    local stats = SlideGeometry.thrillStats(samples, Config.CellSize, Config)
+    local previewColor = stats.valid and Config.Palette[selectedColor].color or Color3.fromRGB(255, 90, 90)
     for index = 2, #samples do
         local before, after = samples[index - 1], samples[index]
         local a = Vector3.new(originX + before.x * Config.CellSize, before.height,
@@ -3531,7 +4067,7 @@ local function refreshDraftVisuals()
         connector.CanTouch = false
         connector.CanQuery = false
         connector.Transparency = 0.2
-        connector.Color = Config.Palette[selectedColor].color
+        connector.Color = previewColor
         connector.Material = Enum.Material.Neon
         connector.Parent = draftFolder
     end
@@ -3546,7 +4082,7 @@ local function refreshDraftVisuals()
         marker.CanCollide = false
         marker.CanTouch = false
         marker.CanQuery = false
-        marker.Color = index == selectedDraftPoint and gold or Config.Palette[selectedColor].color
+        marker.Color = index == selectedDraftPoint and gold or previewColor
         marker.Material = Enum.Material.Neon
         marker.Parent = draftFolder
         if index == selectedDraftPoint then
@@ -3592,14 +4128,72 @@ end)
 nextPointButton.MouseButton1Click:Connect(function()
     selectDraftPoint((selectedDraftPoint or 0) + 1)
 end)
-local function adjustSelectedHeight(direction)
+local function adjustSelectedHeight(direction, coarse)
     if selectedDraftPoint and SlideTrack.adjustHeight(slideDraft, selectedDraftPoint,
-        direction, Config.CellSize, Config.SlideCurveSteps, Config) then
+        direction, Config.CellSize, Config.SlideCurveSteps, Config, Config, coarse) then
         refreshDraftVisuals()
     end
 end
-raiseButton.MouseButton1Click:Connect(function() adjustSelectedHeight(1) end)
-lowerButton.MouseButton1Click:Connect(function() adjustSelectedHeight(-1) end)
+raiseButton.MouseButton1Click:Connect(function() pushSlideUndo(); adjustSelectedHeight(1, false) end)
+lowerButton.MouseButton1Click:Connect(function() pushSlideUndo(); adjustSelectedHeight(-1, false) end)
+coarseRaiseButton.MouseButton1Click:Connect(function() pushSlideUndo(); adjustSelectedHeight(1, true) end)
+coarseLowerButton.MouseButton1Click:Connect(function() pushSlideUndo(); adjustSelectedHeight(-1, true) end)
+bankLeftButton.MouseButton1Click:Connect(function()
+    if selectedDraftPoint and SlideTrack.adjustBank(slideDraft, selectedDraftPoint, -1) then
+        pushSlideUndo()
+        refreshDraftVisuals()
+    end
+end)
+bankRightButton.MouseButton1Click:Connect(function()
+    if selectedDraftPoint and SlideTrack.adjustBank(slideDraft, selectedDraftPoint, 1) then
+        pushSlideUndo()
+        refreshDraftVisuals()
+    end
+end)
+insertPointButton.MouseButton1Click:Connect(function()
+    if not selectedDraftPoint or #slideDraft >= maxSlidePointsClient then
+        return
+    end
+    if selectedDraftPoint >= #slideDraft then
+        return
+    end
+    pushSlideUndo()
+    local a = slideDraft[selectedDraftPoint]
+    local b = slideDraft[selectedDraftPoint + 1]
+    table.insert(slideDraft, selectedDraftPoint + 1, {
+        x = math.floor((a.x + b.x) / 2 + 0.5),
+        z = math.floor((a.z + b.z) / 2 + 0.5),
+        height = ((a.height or 24) + (b.height or 12)) / 2,
+        bank = ((a.bank or 0) + (b.bank or 0)) / 2,
+    })
+    selectedDraftPoint += 1
+    refreshDraftVisuals()
+end)
+deletePointButton.MouseButton1Click:Connect(function()
+    if not selectedDraftPoint or #slideDraft <= Config.MinSlidePoints or selectedDraftPoint == #slideDraft then
+        return
+    end
+    pushSlideUndo()
+    table.remove(slideDraft, selectedDraftPoint)
+    selectedDraftPoint = math.min(selectedDraftPoint, #slideDraft)
+    refreshDraftVisuals()
+end)
+undoDraftButton.MouseButton1Click:Connect(function()
+    local previous = slideUndoStack[#slideUndoStack]
+    if not previous then
+        return
+    end
+    slideUndoStack[#slideUndoStack] = nil
+    slideDraft = cloneDraft(previous)
+    refreshDraftVisuals()
+end)
+profileOpenButton.MouseButton1Click:Connect(function() selectedProfile = "open"; refreshSelections() end)
+profileTubeButton.MouseButton1Click:Connect(function()
+    if profileUnlocksClient.tube then selectedProfile = "tube"; refreshSelections() end
+end)
+profileGlassButton.MouseButton1Click:Connect(function()
+    if profileUnlocksClient.glass then selectedProfile = "glass"; refreshSelections() end
+end)
 
 local function refreshPanels()
     game:GetService("ProximityPromptService").Enabled = not showcaseTour and not buildMode and not rideActive
@@ -3940,9 +4534,9 @@ finishButton.MouseButton1Click:Connect(function()
     end
     if selectedSlideId then
         actions:FireServer({ type = "UpdateSlide", slideId = selectedSlideId,
-            points = slideDraft, color = selectedColor })
+            points = slideDraft, color = selectedColor, profile = selectedProfile })
     else
-        actions:FireServer({ type = "AddSlide", points = slideDraft, color = selectedColor })
+        actions:FireServer({ type = "AddSlide", points = slideDraft, color = selectedColor, profile = selectedProfile })
     end
 end)
 
@@ -4100,7 +4694,7 @@ local function moveDraftPoint(screenPosition)
         return
     end
     local x, z = cellAt(screenPosition)
-    if x and SlideTrack.canMove(slideDraft, draggingSlidePoint, x, z, Config) then
+    if x and SlideTrack.canMove(slideDraft, draggingSlidePoint, x, z, Config, Config) then
         local node = slideDraft[draggingSlidePoint]
         if node.x ~= x or node.z ~= z then
             node.x, node.z = x, z
@@ -4114,9 +4708,11 @@ local function selectSlide(id)
         if slide.id == id then
             selectedSlideId = id
             selectedColor = slide.color
+            selectedProfile = slide.profile or "open"
             slideDraft = {}
+            table.clear(slideUndoStack)
             for _, node in slide.points do
-                table.insert(slideDraft, { x = node.x, z = node.z, height = node.height })
+                table.insert(slideDraft, { x = node.x, z = node.z, height = node.height, bank = node.bank })
             end
             selectedDraftPoint = 1
             currentTool = "Slide"
@@ -4192,10 +4788,11 @@ local function placeAt(screenPosition)
         table.insert(riverDraft, { x = x, z = z })
         refreshDraftVisuals()
     elseif currentTool == "Slide" then
-        if #slideDraft >= Config.MaxSlidePoints then
-            note("Seven points is the limit. Build or undo.")
+        if #slideDraft >= maxSlidePointsClient then
+            note("Point limit reached for your park level.")
             return
         end
+        pushSlideUndo()
         if #slideDraft > 0 then
             local last = slideDraft[#slideDraft]
             local spacing = math.sqrt((x - last.x) ^ 2 + (z - last.z) ^ 2)
@@ -4333,6 +4930,13 @@ updates.OnClientEvent:Connect(function(state)
     if type(state.buildUnlocks) == "table" then
         buildUnlocks.LazyRiver = state.buildUnlocks.LazyRiver == true
         refreshBuildLocks()
+    end
+    if state.maxSlidePoints then
+        maxSlidePointsClient = state.maxSlidePoints
+    end
+    if type(state.profileUnlocks) == "table" then
+        profileUnlocksClient = state.profileUnlocks
+        refreshProfileButtons()
     end
 end)
 

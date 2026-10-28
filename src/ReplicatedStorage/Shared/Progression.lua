@@ -283,6 +283,9 @@ function Progression.appeal(snapshot, config)
     score += (snapshot.palms or 0) * config.Progression.AppealPerPalm
     score += Progression.upgradeLevel(snapshot.progression, "ticket") * config.Progression.AppealPerTicketLevel
     score += Progression.levelForXp(snapshot.progression.xp, config) * config.Progression.AppealPerParkLevel
+    if snapshot.avgSlideThrill and config.Slide then
+        score += math.min(config.Slide.ThrillAppealCap, snapshot.avgSlideThrill * config.Slide.ThrillAppealFactor)
+    end
     return math.clamp(score, 0, config.Progression.MaxAppeal)
 end
 
