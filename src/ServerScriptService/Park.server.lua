@@ -10,6 +10,9 @@ local Grid = require(shared:WaitForChild("Grid"))
 local SlideTrack = require(shared:WaitForChild("SlideTrack"))
 local Progression = require(shared:WaitForChild("Progression"))
 local LazyRiver = require(shared:WaitForChild("LazyRiver"))
+local SlideGeometry = require(shared:WaitForChild("SlideGeometry"))
+local SlideRender = require(shared:WaitForChild("SlideRender"))
+local SlideRenderer = require(script.Parent:WaitForChild("SlideRenderer"))
 
 local remotes = Instance.new("Folder")
 remotes.Name = "WataPakRemotes"
@@ -104,7 +107,7 @@ end
 
 local function slidePositions(plot, slide)
     local positions = {}
-    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config)
+    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config, Config)
     for _, sample in samples do
         table.insert(positions, point(plot, sample.x, sample.z, sample.height))
     end
@@ -217,65 +220,30 @@ local function ridePlayer(plot, slide, player)
 end
 
 local function renderSlide(plot, slide)
-    local model = Instance.new("Model")
-    model.Name = "Custom slide " .. slide.id
-    model:SetAttribute("SlideId", slide.id)
-    model.Parent = plot.builds
-    slide.model = model
+    SlideRenderer.render({
+        plot = plot,
+        slide = slide,
+        Config = Config,
+        SlideTrack = SlideTrack,
+        SlideRender = SlideRender,
+        SlideGeometry = SlideGeometry,
+        part = part,
+        label = label,
+        paletteColor = paletteColor,
+        point = point,
+        onRide = function(rider)
+            ridePlayer(plot, slide, rider)
+        end,
+    })
+end
 
-    local positions = slidePositions(plot, slide)
-    local color = paletteColor(slide.color)
-    local first = positions[1]
-    local tower = part(model, "Tower", Vector3.new(3.5, first.Y - 0.4, 3.5),
-        CFrame.new(first.X, first.Y / 2, first.Z), Color3.fromRGB(246, 246, 233))
-    tower:SetAttribute("SlideId", slide.id)
-    local platform = part(model, "Start platform", Vector3.new(8, 0.8, 8),
-        CFrame.new(first), Color3.fromRGB(28, 138, 159))
-    platform:SetAttribute("SlideId", slide.id)
-    local pad = part(model, "Ride here", Vector3.new(6, 0.5, 6),
-        CFrame.new(first.X, 0.45, first.Z), Color3.fromRGB(255, 206, 92))
-    pad:SetAttribute("SlideId", slide.id)
-    label(pad, "RIDE SLIDE", 130, 34)
-
-    local prompt = Instance.new("ProximityPrompt")
-    prompt.ActionText = "Ride"
-    prompt.ObjectText = "Custom waterslide"
-    prompt.KeyboardKeyCode = Enum.KeyCode.E
-    prompt.MaxActivationDistance = 11
-    prompt.RequiresLineOfSight = false
-    prompt.Parent = pad
-
-    prompt.Triggered:Connect(function(rider)
-        ridePlayer(plot, slide, rider)
-    end)
-
-    for index = 2, #positions do
-        local a = positions[index - 1]
-        local b = positions[index]
-        local length = (b - a).Magnitude
-        local frame = CFrame.lookAt((a + b) / 2, b)
-        local floor = part(model, "Slide floor", Vector3.new(6.2, 0.5, length + 0.3), frame, color)
-        floor:SetAttribute("SlideId", slide.id)
-        for side = -1, 1, 2 do
-            local rail = part(model, "Slide wall", Vector3.new(0.45, 2.6, length + 0.3),
-                frame * CFrame.new(side * 3, 1.25, 0), color)
-            rail:SetAttribute("SlideId", slide.id)
-        end
+local function slideRideMultiplier(slide)
+    if slide.stats then
+        return SlideGeometry.payoutMultiplier(slide.stats, Config)
     end
-
-    for index = 1 + Config.SlideCurveSteps, #positions - 1, Config.SlideCurveSteps do
-        local position = positions[index]
-        local support = part(model, "Slide support", Vector3.new(1.5, position.Y, 1.5),
-            CFrame.new(position.X, position.Y / 2, position.Z), Color3.fromRGB(236, 240, 228))
-        support:SetAttribute("SlideId", slide.id)
-    end
-
-    local finish = positions[#positions]
-    local pool = part(model, "Splash pool", Vector3.new(10, 0.4, 10),
-        CFrame.new(finish.X, 0.25, finish.Z), Color3.fromRGB(42, 183, 226), Enum.Material.Glass)
-    pool.Transparency = 0.18
-    pool:SetAttribute("SlideId", slide.id)
-    pool:SetAttribute("SplashAnchor", true)
+    local samples = SlideTrack.sample(slide.points, Config.CellSize, Config.SlideCurveSteps, Config, Config)
+    local stats = SlideGeometry.thrillStats(samples, Config.CellSize, Config)
+    return SlideGeometry.payoutMultiplier(stats, Config)
 end
 
 local function renderRiver(plot, river)
@@ -317,37 +285,31 @@ local function renderRiver(plot, river)
     end
 end
 
-local function validateSlidePoints(points)
-    if type(points) ~= "table" or #points < Config.MinSlidePoints or #points > Config.MaxSlidePoints then
-        return false
+local function validateSlidePoints(points, plot)
+    local maxPoints = plot and Config.maxSlidePoints(parkLevel(plot)) or Config.MaxSlidePoints
+    return SlideTrack.validatePoints(points, Config, maxPoints)
+end
+
+local function normalizeProfile(profileId, plot)
+    local profile = type(profileId) == "string" and profileId or "open"
+    if not Config.Slide.Profiles[profile] then
+        profile = "open"
     end
-    local seen = {}
-    for index = 1, #points do
-        local node = points[index]
-        if type(node) ~= "table" or not validCell(node.x, node.z)
-            or not SlideTrack.validHeight(node.height, index == #points) then
-            return false
-        end
-        local key = Grid.key(node.x, node.z)
-        if seen[key] then
-            return false
-        end
-        seen[key] = true
-        if index > 1 then
-            local previous = points[index - 1]
-            local distance = math.sqrt((node.x - previous.x) ^ 2 + (node.z - previous.z) ^ 2)
-            if distance < 2 or distance > 8 then
-                return false
-            end
-        end
+    if plot and not Config.slideProfileUnlocked(profile, parkLevel(plot)) and not showcase then
+        profile = "open"
     end
-    return true
+    return profile
 end
 
 local function copySlidePoints(points)
     local clean = {}
     for index = 1, #points do
-        clean[index] = { x = points[index].x, z = points[index].z, height = points[index].height }
+        clean[index] = {
+            x = points[index].x,
+            z = points[index].z,
+            height = points[index].height,
+            bank = points[index].bank,
+        }
     end
     return clean
 end
@@ -475,6 +437,8 @@ local function sendState(plot, message, clearDraft)
             id = slide.id,
             points = slide.points,
             color = slide.color,
+            profile = slide.profile or "open",
+            thrill = slide.stats and slide.stats.thrill or 0,
         })
     end
     local riverDetails = {}
@@ -486,6 +450,15 @@ local function sendState(plot, message, clearDraft)
         })
     end
     local snapshot = plotSnapshot(plot)
+    if #plot.slides > 0 then
+        local thrillSum = 0
+        for _, built in plot.slides do
+            thrillSum += built.stats and built.stats.thrill or 0
+        end
+        snapshot.avgSlideThrill = thrillSum / #plot.slides
+    else
+        snapshot.avgSlideThrill = 0
+    end
     local levelInfo = Progression.levelInfo(plot.progression.xp, Config)
     local appeal = Progression.appeal(snapshot, Config)
     if plot.lastSentLevel and levelInfo.level > plot.lastSentLevel then
@@ -522,6 +495,12 @@ local function sendState(plot, message, clearDraft)
         upgrades = Progression.upgradeSnapshot(plot.progression, levelInfo.level, Config),
         catalog = Progression.catalogEntries(levelInfo.level, Config),
         ticketBonus = Progression.ticketBonus(plot.progression, Config),
+        maxSlidePoints = Config.maxSlidePoints(levelInfo.level),
+        profileUnlocks = {
+            open = true,
+            tube = Config.slideProfileUnlocked("tube", levelInfo.level),
+            glass = Config.slideProfileUnlocked("glass", levelInfo.level),
+        },
     })
 end
 
@@ -533,7 +512,11 @@ local function serialize(plot)
     end
     local slides = {}
     for _, slide in plot.slides do
-        table.insert(slides, { points = slide.points, color = slide.color })
+        table.insert(slides, {
+            points = slide.points,
+            color = slide.color,
+            profile = slide.profile or "open",
+        })
     end
     local rivers = {}
     for _, river in plot.rivers do
@@ -644,12 +627,13 @@ local function restore(plot, data)
     end
     if type(data.slides) == "table" then
         for _, entry in data.slides do
-            if type(entry) == "table" and validateSlidePoints(entry.points)
+            if type(entry) == "table" and validateSlidePoints(entry.points, plot)
                 and #plot.slides < Config.MaxSlides then
                 local slide = {
                     id = plot.nextSlideId,
                     points = copySlidePoints(entry.points),
                     color = Config.Palette[entry.color] and entry.color or 1,
+                    profile = normalizeProfile(entry.profile, plot),
                 }
                 plot.nextSlideId += 1
                 table.insert(plot.slides, slide)
@@ -852,7 +836,8 @@ local function spawnGuest(plot)
                     slide.guestRiders = math.max(0, (slide.guestRiders or 1) - 1)
                     if plot.active and guest.Parent and slide.model.Parent then
                         local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
-                        local ridePay = Progression.ridePayout(plot.progression, Config, hadSnack)
+                        local ridePay = math.floor(Progression.ridePayout(plot.progression, Config, hadSnack)
+                            * slideRideMultiplier(slide))
                         plot.cash += ridePay
                         plot.riders += 1
                         Progression.recordEarnings(plot.progression, ridePay, Config)
@@ -1029,9 +1014,10 @@ local function addSlide(plot, payload)
         end
         return "This prototype supports up to four slides.", false
     end
-    if not validateSlidePoints(payload.points) then
-        return "Use 3–7 points, spaced 8–32 studs apart.", false
+    if not validateSlidePoints(payload.points, plot) then
+        return "Invalid slide path. Check spacing, heights, and point count.", false
     end
+    local profile = normalizeProfile(payload.profile, plot)
     local first = payload.points[1]
     if plot.cells[Grid.key(first.x, first.z)] then
         return "The slide tower needs an empty tile.", false
@@ -1052,6 +1038,7 @@ local function addSlide(plot, payload)
         id = plot.nextSlideId,
         points = copySlidePoints(payload.points),
         color = color,
+        profile = profile,
     }
     plot.nextSlideId += 1
     table.insert(plot.slides, slide)
@@ -1078,8 +1065,8 @@ local function updateSlide(plot, payload)
     if (slide.riders or 0) + (slide.guestRiders or 0) > 0 then
         return "Wait until riders finish before editing this slide.", false
     end
-    if not validateSlidePoints(payload.points) then
-        return "Use 3–7 points, spaced 8–32 studs apart.", false
+    if not validateSlidePoints(payload.points, plot) then
+        return "Invalid slide path. Check spacing, heights, and point count.", false
     end
     local first = payload.points[1]
     if plot.cells[Grid.key(first.x, first.z)] then
@@ -1101,6 +1088,7 @@ local function updateSlide(plot, payload)
     slide.model:Destroy()
     slide.points = copySlidePoints(payload.points)
     slide.color = payload.color
+    slide.profile = normalizeProfile(payload.profile or slide.profile, plot)
     renderSlide(plot, slide)
     plot.lastEditedSlideId = slide.id
     plot.open = plot.open and parkHasReadyAttraction(plot)
@@ -1233,11 +1221,7 @@ actions.OnServerEvent:Connect(function(player, payload)
         local slide = isGridNumber(payload.slideId) and findSlide(plot, payload.slideId) or nil
         if slide and isGridNumber(payload.color) and Config.Palette[payload.color] then
             slide.color = payload.color
-            for _, item in slide.model:GetDescendants() do
-                if item:IsA("BasePart") and (item.Name == "Slide floor" or item.Name == "Slide wall") then
-                    item.Color = paletteColor(slide.color)
-                end
-            end
+            SlideRenderer.recolorSlide(slide, slide.color, paletteColor)
             plot.dirty = true
             message = "Slide color updated."
         else

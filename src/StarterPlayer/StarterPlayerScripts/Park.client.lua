@@ -14,6 +14,7 @@ local Grid = require(ReplicatedStorage.Shared:WaitForChild("Grid"))
 local BuildCamera = require(ReplicatedStorage.Shared:WaitForChild("BuildCamera"))
 local SlideTrack = require(ReplicatedStorage.Shared:WaitForChild("SlideTrack"))
 local LazyRiver = require(ReplicatedStorage.Shared:WaitForChild("LazyRiver"))
+local SlideGeometry = require(ReplicatedStorage.Shared:WaitForChild("SlideGeometry"))
 local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
 local actions = remotes:WaitForChild("Actions")
 local updates = remotes:WaitForChild("Updates")
@@ -34,6 +35,10 @@ local currentTool = "Entrance"
 local selectedColor = 1
 local slideDraft = {}
 local riverDraft = {}
+local selectedProfile = "open"
+local slideUndoStack = {}
+local maxSlidePointsClient = Config.MaxSlidePoints
+local profileUnlocksClient = { open = true, tube = false, glass = false }
 local slideDetails = {}
 local selectedSlideId = nil
 local draggingSlidePoint = nil
@@ -255,7 +260,7 @@ local function refreshBuildLocks()
     end
 end
 
-local right = makeFrame(gui, "Slide Lab", UDim2.fromOffset(214, 282), UDim2.new(1, -226, 0, 102), navy)
+local right = makeFrame(gui, "Slide Lab", UDim2.fromOffset(214, 430), UDim2.new(1, -226, 0, 102), navy)
 makeLabel(right, "Heading", "SLIDE LAB", UDim2.fromOffset(185, 27), UDim2.fromOffset(14, 10), 15, aqua).Font = Enum.Font.GothamBold
 local draftLabel = makeLabel(right, "Draft", "Select Custom slide, then tap 3–7 points on your plot.",
     UDim2.new(1, -26, 0, 60), UDim2.fromOffset(14, 40), 13, pale)
@@ -281,8 +286,28 @@ local nextPointButton = makeButton(right, "Next point", "POINT ▶", UDim2.new(0
     UDim2.new(0.5, 4, 0, 322), panelColor)
 local raiseButton = makeButton(right, "Raise point", "RAISE +1 BLOCK", UDim2.new(1, -28, 0, 34),
     UDim2.fromOffset(14, 358), aqua)
-local lowerButton = makeButton(right, "Lower point", "LOWER −1 BLOCK", UDim2.new(1, -28, 0, 34),
+local lowerButton = makeButton(right, "Lower point", "LOWER −1 STUD", UDim2.new(0.5, -18, 0, 30),
     UDim2.fromOffset(14, 398), panelColor)
+local coarseRaiseButton = makeButton(right, "Coarse raise", "BLOCK +4", UDim2.new(0.5, -18, 0, 30),
+    UDim2.new(0.5, 4, 0, 398), panelColor)
+local coarseLowerButton = makeButton(right, "Coarse lower", "BLOCK −4", UDim2.new(0.5, -18, 0, 30),
+    UDim2.fromOffset(14, 434), panelColor)
+local bankLeftButton = makeButton(right, "Bank left", "BANK ◀", UDim2.new(0.5, -18, 0, 28),
+    UDim2.new(0.5, 4, 0, 434), panelColor)
+local bankRightButton = makeButton(right, "Bank right", "BANK ▶", UDim2.new(0.5, -18, 0, 28),
+    UDim2.fromOffset(14, 468), panelColor)
+local insertPointButton = makeButton(right, "Insert point", "INSERT", UDim2.new(0.5, -18, 0, 28),
+    UDim2.new(0.5, 4, 0, 468), panelColor)
+local deletePointButton = makeButton(right, "Delete point", "DELETE PT", UDim2.new(0.5, -18, 0, 28),
+    UDim2.fromOffset(14, 502), panelColor)
+local undoDraftButton = makeButton(right, "Undo draft", "UNDO", UDim2.new(0.5, -18, 0, 28),
+    UDim2.new(0.5, 4, 0, 502), navy)
+local profileOpenButton = makeButton(right, "Profile open", "FLUME", UDim2.fromOffset(14, 536), UDim2.new(0.32, -8, 0, 28), aqua)
+profileOpenButton.TextColor3 = navy
+local profileTubeButton = makeButton(right, "Profile tube", "TUBE", UDim2.new(0.34, 0, 0, 536), UDim2.new(0.32, -8, 0, 28), panelColor)
+local profileGlassButton = makeButton(right, "Profile glass", "GLASS", UDim2.new(0.66, 0, 0, 536), UDim2.new(0.32, -8, 0, 28), panelColor)
+raiseButton.Text = "RAISE +1 STUD"
+lowerButton.Text = "LOWER −1 STUD"
 raiseButton.TextColor3 = navy
 previousPointButton.TextSize = 11
 nextPointButton.TextSize = 11
@@ -401,6 +426,32 @@ local function clearStroke()
     strokeFolder:ClearAllChildren()
 end
 
+local function cloneDraft(points)
+    local copy = {}
+    for index, node in points do
+        copy[index] = { x = node.x, z = node.z, height = node.height, bank = node.bank }
+    end
+    return copy
+end
+
+local function pushSlideUndo()
+    table.insert(slideUndoStack, cloneDraft(slideDraft))
+    if #slideUndoStack > 24 then
+        table.remove(slideUndoStack, 1)
+    end
+end
+
+local function refreshProfileButtons()
+    profileOpenButton.BackgroundColor3 = selectedProfile == "open" and aqua or panelColor
+    profileOpenButton.TextColor3 = selectedProfile == "open" and navy or pale
+    profileTubeButton.BackgroundColor3 = selectedProfile == "tube" and aqua or panelColor
+    profileTubeButton.TextColor3 = selectedProfile == "tube" and navy or pale
+    profileGlassButton.BackgroundColor3 = selectedProfile == "glass" and aqua or panelColor
+    profileGlassButton.TextColor3 = selectedProfile == "glass" and navy or pale
+    profileTubeButton.BackgroundTransparency = profileUnlocksClient.tube and 0 or 0.45
+    profileGlassButton.BackgroundTransparency = profileUnlocksClient.glass and 0 or 0.45
+end
+
 local function note(words)
     toast.Text = words or ""
     if words and words ~= "" then
@@ -424,13 +475,17 @@ local function refreshSelections()
     local node = selectedDraftPoint and slideDraft[selectedDraftPoint]
     local isFinish = node and #slideDraft > 1 and selectedDraftPoint == #slideDraft
     if node then
-        local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config)
+        local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config, Config)
         local height = samples[(selectedDraftPoint - 1) * Config.SlideCurveSteps + 1].height
+        local bank = node.bank or 0
         pointLabel.Text = "Point " .. selectedDraftPoint .. " / " .. #slideDraft
             .. " · X " .. node.x .. " · Z " .. node.z .. "\n"
-            .. (isFinish and "Finish pool · fixed at ground" or string.format("Y %.1f studs · 1 block = 4 studs", height))
-        raiseButton.Active = not isFinish and height < 48
+            .. (isFinish and "Finish pool · fixed at ground"
+                or string.format("Y %.0f studs · bank %.0f°", height, bank))
+        raiseButton.Active = not isFinish and height < Config.Slide.MaxHeight
         lowerButton.Active = not isFinish and height > 2
+        coarseRaiseButton.Active = raiseButton.Active
+        coarseLowerButton.Active = lowerButton.Active
     else
         pointLabel.Text = "Place a slide point first.\nX / Z = ground · Y = height"
         raiseButton.Active = false
@@ -462,11 +517,12 @@ local function refreshSelections()
     previousPointButton.Visible = true
     nextPointButton.Visible = true
     finishButton.Text = selectedSlideId and "SAVE SLIDE" or "BUILD SLIDE"
+    refreshProfileButtons()
     if #slideDraft == 0 then
-        draftLabel.Text = "Place 3–7 points, or select Edit existing slide."
+        draftLabel.Text = "Place 3–" .. maxSlidePointsClient .. " points, or edit an existing slide."
     else
-        local _, length = SlideTrack.sample(slideDraft, Config.CellSize,
-            Config.SlideCurveSteps, Config)
+        local samples, length = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config, Config)
+        local stats = SlideGeometry.thrillStats(samples, Config.CellSize, Config)
         local heading = selectedSlideId and "Editing slide #" .. selectedSlideId or "New slide"
         local price = Config.SlidePrice(#slideDraft)
         local costText = "$" .. price
@@ -481,9 +537,9 @@ local function refreshSelections()
                 end
             end
         end
-        draftLabel.Text = heading .. " · " .. #slideDraft .. " points\n"
-            .. math.floor(length + 0.5) .. " studs · " .. costText
-            .. (mobileLayout and "" or "\nDrag points across ground. Raise / Lower changes height.")
+        draftLabel.Text = heading .. " · " .. selectedProfile:upper() .. " · " .. #slideDraft .. " pts\n"
+            .. math.floor(length + 0.5) .. " studs · drop " .. math.floor(stats.drop) .. " · thrill " .. stats.thrill
+            .. "\n" .. costText .. (stats.valid and " · path OK" or " · fix spacing/heights")
     end
 end
 
@@ -549,7 +605,9 @@ local function refreshDraftVisuals()
         refreshSelections()
         return
     end
-    local samples = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config)
+    local samples, _ = SlideTrack.sample(slideDraft, Config.CellSize, Config.SlideCurveSteps, Config, Config)
+    local stats = SlideGeometry.thrillStats(samples, Config.CellSize, Config)
+    local previewColor = stats.valid and Config.Palette[selectedColor].color or Color3.fromRGB(255, 90, 90)
     for index = 2, #samples do
         local before, after = samples[index - 1], samples[index]
         local a = Vector3.new(originX + before.x * Config.CellSize, before.height,
@@ -565,7 +623,7 @@ local function refreshDraftVisuals()
         connector.CanTouch = false
         connector.CanQuery = false
         connector.Transparency = 0.2
-        connector.Color = Config.Palette[selectedColor].color
+        connector.Color = previewColor
         connector.Material = Enum.Material.Neon
         connector.Parent = draftFolder
     end
@@ -580,7 +638,7 @@ local function refreshDraftVisuals()
         marker.CanCollide = false
         marker.CanTouch = false
         marker.CanQuery = false
-        marker.Color = index == selectedDraftPoint and gold or Config.Palette[selectedColor].color
+        marker.Color = index == selectedDraftPoint and gold or previewColor
         marker.Material = Enum.Material.Neon
         marker.Parent = draftFolder
         if index == selectedDraftPoint then
@@ -626,14 +684,72 @@ end)
 nextPointButton.MouseButton1Click:Connect(function()
     selectDraftPoint((selectedDraftPoint or 0) + 1)
 end)
-local function adjustSelectedHeight(direction)
+local function adjustSelectedHeight(direction, coarse)
     if selectedDraftPoint and SlideTrack.adjustHeight(slideDraft, selectedDraftPoint,
-        direction, Config.CellSize, Config.SlideCurveSteps, Config) then
+        direction, Config.CellSize, Config.SlideCurveSteps, Config, Config, coarse) then
         refreshDraftVisuals()
     end
 end
-raiseButton.MouseButton1Click:Connect(function() adjustSelectedHeight(1) end)
-lowerButton.MouseButton1Click:Connect(function() adjustSelectedHeight(-1) end)
+raiseButton.MouseButton1Click:Connect(function() pushSlideUndo(); adjustSelectedHeight(1, false) end)
+lowerButton.MouseButton1Click:Connect(function() pushSlideUndo(); adjustSelectedHeight(-1, false) end)
+coarseRaiseButton.MouseButton1Click:Connect(function() pushSlideUndo(); adjustSelectedHeight(1, true) end)
+coarseLowerButton.MouseButton1Click:Connect(function() pushSlideUndo(); adjustSelectedHeight(-1, true) end)
+bankLeftButton.MouseButton1Click:Connect(function()
+    if selectedDraftPoint and SlideTrack.adjustBank(slideDraft, selectedDraftPoint, -1) then
+        pushSlideUndo()
+        refreshDraftVisuals()
+    end
+end)
+bankRightButton.MouseButton1Click:Connect(function()
+    if selectedDraftPoint and SlideTrack.adjustBank(slideDraft, selectedDraftPoint, 1) then
+        pushSlideUndo()
+        refreshDraftVisuals()
+    end
+end)
+insertPointButton.MouseButton1Click:Connect(function()
+    if not selectedDraftPoint or #slideDraft >= maxSlidePointsClient then
+        return
+    end
+    if selectedDraftPoint >= #slideDraft then
+        return
+    end
+    pushSlideUndo()
+    local a = slideDraft[selectedDraftPoint]
+    local b = slideDraft[selectedDraftPoint + 1]
+    table.insert(slideDraft, selectedDraftPoint + 1, {
+        x = math.floor((a.x + b.x) / 2 + 0.5),
+        z = math.floor((a.z + b.z) / 2 + 0.5),
+        height = ((a.height or 24) + (b.height or 12)) / 2,
+        bank = ((a.bank or 0) + (b.bank or 0)) / 2,
+    })
+    selectedDraftPoint += 1
+    refreshDraftVisuals()
+end)
+deletePointButton.MouseButton1Click:Connect(function()
+    if not selectedDraftPoint or #slideDraft <= Config.MinSlidePoints or selectedDraftPoint == #slideDraft then
+        return
+    end
+    pushSlideUndo()
+    table.remove(slideDraft, selectedDraftPoint)
+    selectedDraftPoint = math.min(selectedDraftPoint, #slideDraft)
+    refreshDraftVisuals()
+end)
+undoDraftButton.MouseButton1Click:Connect(function()
+    local previous = slideUndoStack[#slideUndoStack]
+    if not previous then
+        return
+    end
+    slideUndoStack[#slideUndoStack] = nil
+    slideDraft = cloneDraft(previous)
+    refreshDraftVisuals()
+end)
+profileOpenButton.MouseButton1Click:Connect(function() selectedProfile = "open"; refreshSelections() end)
+profileTubeButton.MouseButton1Click:Connect(function()
+    if profileUnlocksClient.tube then selectedProfile = "tube"; refreshSelections() end
+end)
+profileGlassButton.MouseButton1Click:Connect(function()
+    if profileUnlocksClient.glass then selectedProfile = "glass"; refreshSelections() end
+end)
 
 local function refreshPanels()
     game:GetService("ProximityPromptService").Enabled = not showcaseTour and not buildMode and not rideActive
@@ -974,9 +1090,9 @@ finishButton.MouseButton1Click:Connect(function()
     end
     if selectedSlideId then
         actions:FireServer({ type = "UpdateSlide", slideId = selectedSlideId,
-            points = slideDraft, color = selectedColor })
+            points = slideDraft, color = selectedColor, profile = selectedProfile })
     else
-        actions:FireServer({ type = "AddSlide", points = slideDraft, color = selectedColor })
+        actions:FireServer({ type = "AddSlide", points = slideDraft, color = selectedColor, profile = selectedProfile })
     end
 end)
 
@@ -1134,7 +1250,7 @@ local function moveDraftPoint(screenPosition)
         return
     end
     local x, z = cellAt(screenPosition)
-    if x and SlideTrack.canMove(slideDraft, draggingSlidePoint, x, z, Config) then
+    if x and SlideTrack.canMove(slideDraft, draggingSlidePoint, x, z, Config, Config) then
         local node = slideDraft[draggingSlidePoint]
         if node.x ~= x or node.z ~= z then
             node.x, node.z = x, z
@@ -1148,9 +1264,11 @@ local function selectSlide(id)
         if slide.id == id then
             selectedSlideId = id
             selectedColor = slide.color
+            selectedProfile = slide.profile or "open"
             slideDraft = {}
+            table.clear(slideUndoStack)
             for _, node in slide.points do
-                table.insert(slideDraft, { x = node.x, z = node.z, height = node.height })
+                table.insert(slideDraft, { x = node.x, z = node.z, height = node.height, bank = node.bank })
             end
             selectedDraftPoint = 1
             currentTool = "Slide"
@@ -1226,10 +1344,11 @@ local function placeAt(screenPosition)
         table.insert(riverDraft, { x = x, z = z })
         refreshDraftVisuals()
     elseif currentTool == "Slide" then
-        if #slideDraft >= Config.MaxSlidePoints then
-            note("Seven points is the limit. Build or undo.")
+        if #slideDraft >= maxSlidePointsClient then
+            note("Point limit reached for your park level.")
             return
         end
+        pushSlideUndo()
         if #slideDraft > 0 then
             local last = slideDraft[#slideDraft]
             local spacing = math.sqrt((x - last.x) ^ 2 + (z - last.z) ^ 2)
@@ -1367,6 +1486,13 @@ updates.OnClientEvent:Connect(function(state)
     if type(state.buildUnlocks) == "table" then
         buildUnlocks.LazyRiver = state.buildUnlocks.LazyRiver == true
         refreshBuildLocks()
+    end
+    if state.maxSlidePoints then
+        maxSlidePointsClient = state.maxSlidePoints
+    end
+    if type(state.profileUnlocks) == "table" then
+        profileUnlocksClient = state.profileUnlocks
+        refreshProfileButtons()
     end
 end)
 

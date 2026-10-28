@@ -49,20 +49,21 @@ function Blueprint.create()
             },
         },
         slides = {
-            { color = 1, points = {
-                { x = -6, z = 1, height = 36 }, { x = -8, z = -3, height = 29 },
-                { x = -5, z = -7, height = 18 }, { x = -2, z = -5, height = 10 },
+            { color = 1, profile = "tube", points = {
+                { x = -6, z = 1, height = 52 }, { x = -8, z = -2, height = 44 },
+                { x = -7, z = -5, height = 36 }, { x = -5, z = -7, height = 26 },
+                { x = -2, z = -6, height = 16 }, { x = -4, z = -3, height = 8 },
                 { x = -4, z = -1, height = 2 },
             } },
-            { color = 2, points = {
+            { color = 2, profile = "open", points = {
                 { x = 6, z = 1, height = 32 }, { x = 8, z = -4, height = 23 },
                 { x = 5, z = -8, height = 15 }, { x = 2, z = -5, height = 8 },
                 { x = 4, z = -1, height = 2 },
             } },
-            { color = 4, points = {
-                { x = 0, z = -3, height = 44 }, { x = -2, z = -7, height = 32 },
-                { x = 1, z = -9, height = 20 }, { x = 4, z = -7, height = 10 },
-                { x = 0, z = -5, height = 2 },
+            { color = 4, profile = "glass", points = {
+                { x = 0, z = -3, height = 58 }, { x = -2, z = -6, height = 46 },
+                { x = 1, z = -8, height = 34 }, { x = 3, z = -7, height = 22 },
+                { x = 2, z = -5, height = 12 }, { x = 0, z = -5, height = 2 },
             } },
         },
     }

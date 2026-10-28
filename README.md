@@ -20,7 +20,7 @@ To share the demo, send **WataPak-Showcase.rbxlx** to your buddy; they need Robl
 1. Sign in to **Roblox Studio** and open [`WataPak.rbxlx`](WataPak.rbxlx).
 2. Press **Play**. Roblox Studio creates your sandy park plot and shows the blueprint camera.
 3. Click **Place Entrance** at the bottom of the game to add a free gate by the boardwalk. To choose its position yourself, select **Entrance** and click anywhere on the sand; the gate snaps to that spot along the boardwalk. Click or drag to paint **Path** tiles inward, then **Queue** tiles next to the future slide tower.
-4. Select **Custom slide** and tap 3–7 points. The first point is the tower; each following point shapes the curve. Drag a numbered point across the ground. Select it (or use **◀ Point / Point ▶**), then click **Raise +1 Block / Lower −1 Block** to change its height. Choose a color and press **Build Slide**.
+4. Select **Custom slide** and shape **3–24 points** (more unlock with park level). Point 1 is the tower; drag points on the ground, **INSERT/DELETE** mid-track, **UNDO**, fine **±1 stud** or **±4 stud** height, and **BANK** tilts. Pick a profile — **Flume** (open half-pipe walls), **Tube** (Lv5+), or **Glass tube** (Lv8+) — plus a color, then **Build Slide**. The Slide Lab shows **length, drop, thrill**, and whether the path is valid.
 5. Press **Test Ride** as soon as a slide is built. The camera follows its turns automatically. To change a finished slide, select **Edit existing slide**, click it, drag its points, and press **Save Slide**. Test Ride follows the slide you most recently built or edited.
 6. Press **Open Gates** once the entrance, path, and queue connect; guests then arrive, ride, and earn park cash.
 7. Watch **Park Level** and **Appeal** rise as you earn cash and complete rides. The **NEXT** goal strip tells you what to do. Open **UPGRADES** to buy ticket price, guest arrivals, capacity, and queue speed (the server validates every purchase). **FUTURE** lists mega attractions and the level required to preview them.
@@ -77,6 +77,7 @@ luau tests/showcase.luau
 luau tests/progression.luau
 luau tests/lazy_river.luau
 luau tests/showcase_river.luau
+luau tests/slide_geometry.luau
 ```
 
 ### Balance tuning
@@ -96,8 +97,16 @@ All progression numbers live in `src/ReplicatedStorage/Shared/Config.lua` under 
 | `Config.LazyRiver` | River point limits, build price, ride payout base, float speed. |
 | `BuildUnlocks.LazyRiver` | Park level to place a lazy river (default **6**). |
 | `AppealPerLazyRiver` | Appeal per completed river loop on the plot. |
+| `Config.Slide` | Curve density, segment overlap, max height (96 studs), profile unlock levels, thrill weights and payout multiplier. |
+| `Config.maxSlidePoints(level)` | Control point cap (12 → 18 → 24). |
 
-Pure logic: `tests/progression.luau`, `tests/lazy_river.luau`. Audio/VFX IDs: `GameAssets.lua`.
+Pure logic: `tests/progression.luau`, `tests/lazy_river.luau`, `tests/slide_geometry.luau`. Audio/VFX IDs: `GameAssets.lua`.
+
+### Slide builder (standout feature)
+
+- **Visuals:** Dense sampled track with overlapping segments, auto **banking** on turns, raised **flume** walls or **enclosed/glass tubes**, start **tower + stairs**, and a rimmed **splash pool**. Recolor still tints track surfaces.
+- **Design depth:** Up to **24 control points**, insert/delete, undo stack, thrill rating from length/drop/speed/turns (boosts **guest payout** and **appeal**).
+- **Server:** `SlideRenderer.lua` builds geometry; saves include `profile` per slide (`version = 3`).
 
 ### Sound asset IDs (default placeholders)
 
