@@ -49,7 +49,7 @@ Each player gets a separate plot. Slide slots unlock at levels 1 / 4 / 6 / 9 (up
 
 **Offline earnings:** When DataStore loads your park, if you were open with at least one slide **or lazy river**, you earn a fraction of live guest income for time away (capped at 8 hours). Tune `OfflineEfficiency`, `OfflineGuestsPerMinute`, and `OfflineCapHours` in config.
 
-**Monetization hooks (not wired yet):** Multiply payouts in `Progression.recordEarnings`, boost offline efficiency, or add extra slide slots in `Progression.maxSlides` after reading a game pass — keep multipliers server-side only.
+**Monetization:** Pass ids live in `src/ReplicatedStorage/Shared/MonetizationConfig.lua` (placeholders `0` until you create passes). `Monetization.server.lua` validates ownership; `Shop.client.lua` prompts purchase. **2× cash**, **auto-collect**, and **VIP slide profiles** apply on the server only.
 
 ## Controls
 
