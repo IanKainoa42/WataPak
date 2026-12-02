@@ -13,6 +13,8 @@ GameAssets.Sounds = {
     Unlock = "rbxassetid://5852470918",
     AmbientWater = "rbxassetid://9125400855",
     CrowdLoop = "rbxassetid://9125633817",
+    RebirthFanfare = "rbxassetid://1843536927",
+    ShopChime = "rbxassetid://5852470918",
 }
 
 GameAssets.Effects = {
@@ -22,8 +24,11 @@ GameAssets.Effects = {
     SplashLifetime = 0.55,
     CashPopDuration = 1.1,
     LevelUpConfettiCount = 24,
-    TestRideFovKick = 6,
+    TestRideFovKick = 8,
     TestRideFovLerp = 0.22,
+    RideCameraShake = 0.35,
+    RideSpeedBase = 34,
+    RideSpeedThrillFactor = 0.08,
 }
 
 return GameAssets

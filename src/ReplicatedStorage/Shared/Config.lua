@@ -59,6 +59,11 @@ Config.Progression = {
     OfflineGuestsPerMinute = 2.2,
     OfflineAppealFactor = 0.01,
     OfflineEfficiency = 0.38,
+    Rebirth = {
+        MinParkLevel = 10,
+        IncomeBonusPerRebirth = 0.35,
+        KeepRebirthMultiplierOnReset = true,
+    },
     GoalUpgradeOrder = { "ticket", "spawnRate", "capacity", "queueSpeed" },
     Milestones = {
         entrance = { title = "Place your entrance", detail = "Snap a free gate to the boardwalk.", xp = 25 },

@@ -6,6 +6,7 @@ local TweenService = game:GetService("TweenService")
 local showcase = workspace:GetAttribute("ShowcaseMode") == true
 local shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(shared:WaitForChild("Config"))
+local MonetizationConfig = require(shared:WaitForChild("MonetizationConfig"))
 local Grid = require(shared:WaitForChild("Grid"))
 local SlideTrack = require(shared:WaitForChild("SlideTrack"))
 local Progression = require(shared:WaitForChild("Progression"))
@@ -197,7 +198,9 @@ local function ridePlayer(plot, slide, player)
             local direction = trackDirection(positions, index)
             rideCamera:FireClient(player, "Segment", direction)
             local destination = positions[index] + Vector3.new(0, 3, 0)
-            local duration = math.max(0.09, (positions[index] - positions[index - 1]).Magnitude / 28)
+            local thrill = slide.stats and slide.stats.thrill or 12
+            local speed = 28 + math.min(22, thrill * 0.35)
+            local duration = math.max(0.07, (positions[index] - positions[index - 1]).Magnitude / speed)
             local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
                 CFrame = CFrame.lookAt(destination, destination + direction),
             })
@@ -285,6 +288,8 @@ local function renderRiver(plot, river)
     end
 end
 
+local parkLevel
+
 local function validateSlidePoints(points, plot)
     local maxPoints = plot and Config.maxSlidePoints(parkLevel(plot)) or Config.MaxSlidePoints
     return SlideTrack.validatePoints(points, Config, maxPoints)
@@ -295,8 +300,13 @@ local function normalizeProfile(profileId, plot)
     if not Config.Slide.Profiles[profile] then
         profile = "open"
     end
-    if plot and not Config.slideProfileUnlocked(profile, parkLevel(plot)) and not showcase then
-        profile = "open"
+    if plot and not showcase then
+        local levelOk = Config.slideProfileUnlocked(profile, parkLevel(plot))
+        local passOk = profile == "tube" and playerOwnsPass(plot.player, "VipTubeSlide")
+            or profile == "glass" and playerOwnsPass(plot.player, "VipGlassSlide")
+        if not levelOk and not passOk then
+            profile = "open"
+        end
     end
     return profile
 end
@@ -390,8 +400,149 @@ local function pickReachableAttraction(plot)
     return options[math.random(1, #options)]
 end
 
-local function parkLevel(plot)
+function parkLevel(plot)
     return Progression.levelForXp(plot.progression.xp, Config)
+end
+
+local function playerOwnsPass(player, flagName)
+    return not showcase and player:GetAttribute("Pass_" .. flagName) == true
+end
+
+local function incomeMultiplier(plot)
+    local mult = Progression.rebirthIncomeMultiplier(plot.progression, Config)
+    if plot.player and playerOwnsPass(plot.player, "DoubleCash") then
+        mult *= 2
+    end
+    return mult
+end
+
+local function applyCash(plot, amount, gx, gz, feelKind)
+    if amount <= 0 then
+        return 0
+    end
+    local scaled = math.floor(amount * incomeMultiplier(plot))
+    plot.cash += scaled
+    Progression.recordEarnings(plot.progression, scaled, Config)
+    if feelKind then
+        queueFeel(plot, { kind = feelKind, amount = scaled, x = gx, z = gz })
+    else
+        queueFeel(plot, { kind = "CashPop", amount = scaled, x = gx, z = gz })
+    end
+    plot.dirty = true
+    return scaled
+end
+
+local function updateLeaderstats(plot)
+    local folder = plot.player:FindFirstChild("leaderstats")
+    if not folder then
+        return
+    end
+    local valueStat = folder:FindFirstChild("Park Value")
+    local rebirthStat = folder:FindFirstChild("Rebirths")
+    if valueStat then
+        valueStat.Value = Progression.parkValue(plot, Config)
+    end
+    if rebirthStat then
+        rebirthStat.Value = plot.progression.rebirths or 0
+    end
+end
+
+local function parkDirectory(viewer)
+    local list = {}
+    for player, plot in plots do
+        if plot.ready and player ~= viewer then
+            table.insert(list, {
+                userId = player.UserId,
+                name = player.DisplayName,
+                originX = plot.originX,
+                level = parkLevel(plot),
+                appeal = Progression.appeal(plotSnapshot(plot), Config),
+                rebirths = plot.progression.rebirths or 0,
+                open = plot.open == true,
+            })
+        end
+    end
+    table.sort(list, function(a, b)
+        return a.appeal > b.appeal
+    end)
+    return list
+end
+
+local function teleportToPlot(visitor, targetUserId)
+    local target = Players:GetPlayerByUserId(targetUserId)
+    if not target then
+        return "That player left the server."
+    end
+    local plot = plots[target]
+    if not plot or not plot.ready then
+        return "Their park is still loading."
+    end
+    local character = visitor.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then
+        return "Could not teleport."
+    end
+    character:PivotTo(CFrame.new(plot.originX + 8, 5, 46))
+    return "Visiting " .. target.DisplayName .. "'s park!"
+end
+
+local function clearPlotLayout(plot)
+    for key, model in plot.tileModels do
+        if model then
+            model:Destroy()
+        end
+        plot.tileModels[key] = nil
+    end
+    table.clear(plot.cells)
+    table.clear(plot.cellCoords)
+    plot.entrance = nil
+    for _, slide in plot.slides do
+        if slide.model then
+            slide.model:Destroy()
+        end
+    end
+    table.clear(plot.slides)
+    for _, river in plot.rivers do
+        if river.model then
+            river.model:Destroy()
+        end
+    end
+    table.clear(plot.rivers)
+    plot.nextSlideId = 1
+    plot.nextRiverId = 1
+    plot.open = false
+    plot.cash = Config.StartCash
+    plot.riders = 0
+    plot.guestCount = 0
+    plot.queueCount = 0
+    plot.progression.xp = 0
+    plot.progression.upgrades = {
+        ticket = 0,
+        capacity = 0,
+        queueSpeed = 0,
+        spawnRate = 0,
+    }
+    table.clear(plot.progression.milestones)
+    plot.lastSentLevel = nil
+    plot.dirty = true
+end
+
+local function performRebirth(plot)
+    if showcase then
+        return "Rebirth is disabled in showcase mode.", false
+    end
+    local ok, info = Progression.canRebirth(plot, Config)
+    if not ok then
+        return info, false
+    end
+    plot.progression.rebirths = (plot.progression.rebirths or 0) + 1
+    clearPlotLayout(plot)
+    queueFeel(plot, { kind = "Rebirth", count = plot.progression.rebirths })
+    return string.format(
+        "Rebirth #%d! Income ×%.2f. Rebuild your park.",
+        plot.progression.rebirths,
+        Progression.rebirthIncomeMultiplier(plot.progression, Config)
+    ), true
 end
 
 local function progressionUnlocked(plot, kind)
@@ -467,6 +618,7 @@ local function sendState(plot, message, clearDraft)
     plot.lastSentLevel = levelInfo.level
     local feel = plot.pendingFeel or {}
     plot.pendingFeel = {}
+    updateLeaderstats(plot)
     updates:FireClient(plot.player, {
         cash = plot.cash,
         riders = plot.riders,
@@ -498,8 +650,21 @@ local function sendState(plot, message, clearDraft)
         maxSlidePoints = Config.maxSlidePoints(levelInfo.level),
         profileUnlocks = {
             open = true,
-            tube = Config.slideProfileUnlocked("tube", levelInfo.level),
-            glass = Config.slideProfileUnlocked("glass", levelInfo.level),
+            tube = Config.slideProfileUnlocked("tube", levelInfo.level)
+                or playerOwnsPass(plot.player, "VipTubeSlide"),
+            glass = Config.slideProfileUnlocked("glass", levelInfo.level)
+                or playerOwnsPass(plot.player, "VipGlassSlide"),
+        },
+        rebirths = plot.progression.rebirths or 0,
+        incomeMultiplier = incomeMultiplier(plot),
+        canRebirth = Progression.canRebirth(plot, Config) == true,
+        parkValue = Progression.parkValue(plot, Config),
+        parkDirectory = parkDirectory(plot.player),
+        monetization = {
+            doubleCash = playerOwnsPass(plot.player, "DoubleCash"),
+            autoCollect = playerOwnsPass(plot.player, "AutoCollect"),
+            vipTube = playerOwnsPass(plot.player, "VipTubeSlide"),
+            vipGlass = playerOwnsPass(plot.player, "VipGlassSlide"),
         },
     })
 end
@@ -542,6 +707,7 @@ local function serialize(plot)
                 upgrades = plot.progression.upgrades,
                 milestones = milestoneList,
                 lastLogout = plot.progression.lastLogout,
+                rebirths = plot.progression.rebirths or 0,
             }
         end)(),
     }
@@ -797,11 +963,7 @@ local function spawnGuest(plot)
             task.wait(2.3)
         else
             local route = choice.route
-            local admission = Progression.admissionPayout(plot.progression, Config)
-            plot.cash += admission
-            Progression.recordEarnings(plot.progression, admission, Config)
-            queueFeel(plot, { kind = "CashPop", amount = admission, x = entrance.x, z = entrance.z })
-            plot.dirty = true
+            applyCash(plot, Progression.admissionPayout(plot.progression, Config), entrance.x, entrance.z)
             sendState(plot)
             local walkSpeed = Progression.guestMoveSpeed(plot.progression, Config)
             for _, step in route do
@@ -838,14 +1000,12 @@ local function spawnGuest(plot)
                         local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
                         local ridePay = math.floor(Progression.ridePayout(plot.progression, Config, hadSnack)
                             * slideRideMultiplier(slide))
-                        plot.cash += ridePay
                         plot.riders += 1
-                        Progression.recordEarnings(plot.progression, ridePay, Config)
                         Progression.recordRide(plot.progression, Config)
                         refreshMilestones(plot)
                         local finish = slide.points[#slide.points]
                         queueFeel(plot, { kind = "Splash", x = finish.x, z = finish.z })
-                        queueFeel(plot, { kind = "CashPop", amount = ridePay, x = finish.x, z = finish.z })
+                        applyCash(plot, ridePay, finish.x, finish.z, "CashPop")
                         bubble(guest, hadSnack and "Snack break!" or "Woohoo!")
                         plot.dirty = true
                         sendState(plot)
@@ -879,14 +1039,12 @@ local function spawnGuest(plot)
                     if plot.active and guest.Parent and river.model.Parent then
                         local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
                         local ridePay = Progression.riverRidePayout(plot.progression, Config, hadSnack)
-                        plot.cash += ridePay
                         plot.riders += 1
-                        Progression.recordEarnings(plot.progression, ridePay, Config)
                         Progression.recordRide(plot.progression, Config)
                         refreshMilestones(plot)
                         local load = river.points[1]
                         queueFeel(plot, { kind = "RiverSplash", x = load.x, z = load.z })
-                        queueFeel(plot, { kind = "CashPop", amount = ridePay, x = load.x, z = load.z })
+                        applyCash(plot, ridePay, load.x, load.z, "CashPop")
                         bubble(guest, "So relaxing!")
                         plot.dirty = true
                         sendState(plot)
@@ -1240,6 +1398,22 @@ actions.OnServerEvent:Connect(function(player, payload)
             refreshMilestones(plot)
             message = "Gates open!"
         end
+    elseif payload.type == "Rebirth" then
+        message = select(1, performRebirth(plot))
+    elseif payload.type == "VisitPark" then
+        if showcase then
+            message = "Visiting other parks is disabled in showcase mode."
+        elseif isGridNumber(payload.userId) then
+            message = teleportToPlot(player, payload.userId)
+        else
+            message = "Could not find that park."
+        end
+    elseif payload.type == "ReturnHome" then
+        local character = player.Character
+        if character and plot.originX then
+            character:PivotTo(CFrame.new(plot.originX + 8, 5, 46))
+            message = "Returned to your park."
+        end
     elseif payload.type == "BuyUpgrade" then
         if showcase then
             message = "Upgrades are disabled in the showcase tour."
@@ -1287,6 +1461,26 @@ local function onPlayerAdded(player)
             end
         end
     end)
+    if not showcase then
+        task.spawn(function()
+            local interval = MonetizationConfig.AutoCollectIntervalSeconds or 38
+            while plot.active do
+                task.wait(interval)
+                if plot.active and plot.open and parkHasReadyAttraction(plot)
+                    and playerOwnsPass(plot.player, "AutoCollect") then
+                    local base = Progression.admissionPayout(plot.progression, Config)
+                        + Progression.ridePayout(plot.progression, Config, false)
+                    local payout = math.floor(base * 0.7)
+                    if payout > 0 then
+                        local gate = plot.entrance or { x = 0, z = 0 }
+                        applyCash(plot, payout, gate.x, gate.z, "CashPop")
+                        queueFeel(plot, { kind = "AutoCollect", amount = payout })
+                        sendState(plot)
+                    end
+                end
+            end
+        end)
+    end
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)

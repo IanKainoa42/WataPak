@@ -14,6 +14,7 @@ local rideCamera = remotes:WaitForChild("RideCamera")
 local originX = nil
 local rideActive = false
 local baseFov = 70
+local rideShake = 0
 local burstBudget = 0
 local cashPopCount = 0
 local feelFolder = Instance.new("Folder")
@@ -57,6 +58,33 @@ local function makeEmitter(parent, color)
     emitter.Rate = 0
     emitter.Parent = parent
     return emitter
+end
+
+local function toastBanner(title, subtitle, color)
+    local gui = player:WaitForChild("PlayerGui"):FindFirstChild("WataPakHUD")
+    if not gui then
+        return
+    end
+    local banner = Instance.new("TextLabel")
+    banner.Size = UDim2.new(0, 340, 0, subtitle and 64 or 52)
+    banner.Position = UDim2.new(0.5, -170, 0, 148)
+    banner.BackgroundColor3 = Color3.fromRGB(24, 57, 73)
+    banner.TextColor3 = color or Color3.fromRGB(42, 214, 226)
+    banner.Font = Enum.Font.GothamBlack
+    banner.TextSize = 22
+    banner.Text = subtitle and (title .. "\n" .. subtitle) or title
+    banner.Parent = gui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = banner
+    TweenService:Create(banner, TweenInfo.new(1.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Position = banner.Position + UDim2.fromOffset(0, -28),
+        BackgroundTransparency = 1,
+        TextTransparency = 1,
+    }):Play()
+    task.delay(1.15, function()
+        banner:Destroy()
+    end)
 end
 
 local function splashAt(position, count)
@@ -119,31 +147,7 @@ end
 
 local function levelUpBurst(level)
     playSound("LevelUp", 0.55)
-    local gui = player:WaitForChild("PlayerGui"):FindFirstChild("WataPakHUD")
-    if not gui then
-        return
-    end
-    local banner = Instance.new("TextLabel")
-    banner.Name = "Level up banner"
-    banner.Size = UDim2.new(0, 320, 0, 54)
-    banner.Position = UDim2.new(0.5, -160, 0, 120)
-    banner.BackgroundColor3 = Color3.fromRGB(24, 57, 73)
-    banner.TextColor3 = Color3.fromRGB(42, 214, 226)
-    banner.Font = Enum.Font.GothamBlack
-    banner.TextSize = 26
-    banner.Text = "PARK LEVEL " .. tostring(level) .. "!"
-    banner.Parent = gui
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 12)
-    corner.Parent = banner
-    TweenService:Create(banner, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-        Position = banner.Position + UDim2.fromOffset(0, -24),
-        BackgroundTransparency = 1,
-        TextTransparency = 1,
-    }):Play()
-    task.delay(1, function()
-        banner:Destroy()
-    end)
+    toastBanner("PARK LEVEL " .. tostring(level) .. "!", "New unlocks may be waiting in Tools.")
     splashAt(gridToWorld(0, 0) + Vector3.new(0, 6, 0), GameAssets.Effects.LevelUpConfettiCount)
 end
 
@@ -160,8 +164,19 @@ local function processFeel(list)
             levelUpBurst(effect.level or 1)
         elseif effect.kind == "Purchase" then
             playSound("Unlock", 0.4)
+            toastBanner("Upgrade purchased!", nil, Color3.fromRGB(255, 207, 101))
         elseif effect.kind == "Unlock" then
             playSound("Unlock", 0.48)
+            toastBanner("Unlocked: " .. tostring(effect.name or "new ride"), nil, Color3.fromRGB(178, 235, 76))
+        elseif effect.kind == "AutoCollect" then
+            playSound("CashCollect", 0.38)
+            toastBanner("Auto-collect", "+$" .. tostring(effect.amount or 0), Color3.fromRGB(255, 207, 101))
+        elseif effect.kind == "Rebirth" then
+            playSound("RebirthFanfare", 0.6)
+            toastBanner("REBIRTH " .. tostring(effect.count or 1), "Income bonus is permanent this run.")
+        elseif effect.kind == "Milestone" then
+            playSound("Unlock", 0.45)
+            toastBanner(effect.title or "Milestone!", effect.detail)
         end
     end
 end
@@ -205,15 +220,30 @@ rideCamera.OnClientEvent:Connect(function(action)
         rideActive = true
         baseFov = camera.FieldOfView
         camera.FieldOfView = baseFov + GameAssets.Effects.TestRideFovKick
+        rideShake = GameAssets.Effects.RideCameraShake
         playSound("RideWhoosh", 0.35)
+    elseif action == "Segment" then
+        if rideActive then
+            rideShake = math.min(1, rideShake + 0.08)
+            playSound("RideWhoosh", 0.22)
+        end
     elseif action == "Stop" then
         rideActive = false
+        rideShake = 0
         camera.FieldOfView = baseFov
     end
 end)
 
 RunService.RenderStepped:Connect(function()
     burstBudget = GameAssets.Effects.MaxParticleBurstsPerSecond
+    if rideActive and rideShake > 0 then
+        local camera = workspace.CurrentCamera
+        if camera and camera.CameraType == Enum.CameraType.Scriptable then
+            local jitter = math.sin(os.clock() * 42) * rideShake * 0.35
+            camera.CFrame = camera.CFrame * CFrame.Angles(0, 0, jitter)
+            rideShake = math.max(0, rideShake - 0.02)
+        end
+    end
 end)
 
 task.spawn(function()
