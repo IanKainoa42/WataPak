@@ -16,6 +16,7 @@ function Progression.defaultState()
     return {
         xp = 0,
         lifetimeCash = 0,
+        rebirths = 0,
         upgrades = {
             ticket = 0,
             capacity = 0,
@@ -55,7 +56,38 @@ function Progression.normalizeState(raw)
     if type(raw.lastLogout) == "number" and raw.lastLogout == raw.lastLogout then
         state.lastLogout = math.max(0, math.floor(raw.lastLogout))
     end
+    if type(raw.rebirths) == "number" and raw.rebirths == raw.rebirths then
+        state.rebirths = math.max(0, math.floor(raw.rebirths))
+    end
     return state
+end
+
+function Progression.rebirthIncomeMultiplier(state, config)
+    local rebirths = type(state.rebirths) == "number" and state.rebirths or 0
+    local per = config.Progression.Rebirth and config.Progression.Rebirth.IncomeBonusPerRebirth or 0.35
+    return 1 + rebirths * per
+end
+
+function Progression.parkValue(plot, config)
+    local prog = plot.progression
+    local cash = type(plot.cash) == "number" and plot.cash or 0
+    local lifetime = type(prog.lifetimeCash) == "number" and prog.lifetimeCash or 0
+    local slides = plot.slides and #plot.slides or 0
+    local rivers = plot.rivers and #plot.rivers or 0
+    local appeal = Progression.appeal(Progression.snapshotFromPlot(plot, true), config)
+    return math.floor(lifetime * 0.6 + cash + slides * 420 + rivers * 800 + appeal * 25)
+end
+
+function Progression.canRebirth(plot, config)
+    if not plot or not plot.progression then
+        return false, "Park not ready."
+    end
+    local minLevel = config.Progression.Rebirth and config.Progression.Rebirth.MinParkLevel or 10
+    local level = Progression.levelForXp(plot.progression.xp, config)
+    if level < minLevel then
+        return false, string.format("Reach Park Level %d to rebirth.", minLevel)
+    end
+    return true, level
 end
 
 function Progression.migrateFromLegacy(plotSnapshot)

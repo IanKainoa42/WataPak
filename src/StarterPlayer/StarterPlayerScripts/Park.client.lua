@@ -50,7 +50,12 @@ local mobileLayout = false
 local menuOpen = true
 local catalogOpen = false
 local upgradesOpen = false
+local socialOpen = false
 local helpOpen = false
+local incomeMultiplierDisplay = 1
+local rebirthCountDisplay = 0
+local canRebirthDisplay = false
+local visitRows = {}
 local buildUnlocks = { Snack = false, Palm = false, LazyRiver = false }
 local upgradeRows = {}
 local catalogLines = {}
@@ -147,9 +152,13 @@ viewButton.TextColor3 = navy
 local toolsToggle = makeButton(gui, "Tools toggle", "TOOLS", UDim2.fromOffset(98, 38), UDim2.fromOffset(10, 87), navy)
 local catalogToggle = makeButton(gui, "Catalog toggle", "FUTURE", UDim2.fromOffset(98, 38), UDim2.new(1, -108, 0, 87), navy)
 local upgradesToggle = makeButton(gui, "Upgrades toggle", "UPGRADES", UDim2.fromOffset(98, 38), UDim2.new(1, -214, 0, 87), navy)
+local socialToggle = makeButton(gui, "Social toggle", "VISIT", UDim2.fromOffset(98, 38), UDim2.new(1, -320, 0, 87), navy)
+local shopToggle = makeButton(gui, "Shop toggle", "SHOP", UDim2.fromOffset(98, 38), UDim2.new(1, -426, 0, 87), navy)
 upgradesToggle.Visible = false
 toolsToggle.Visible = false
 catalogToggle.Visible = false
+socialToggle.Visible = false
+shopToggle.Visible = false
 
 local left = makeFrame(gui, "Build menu", UDim2.fromOffset(222, 410), UDim2.fromOffset(12, 102), navy)
 makeLabel(left, "Heading", "BUILD YOUR PARK", UDim2.fromOffset(196, 30), UDim2.fromOffset(14, 11), 15, aqua).Font = Enum.Font.GothamBold
@@ -222,7 +231,31 @@ local function refreshCatalog(entries)
     futureBody.Text = #lines > 0 and table.concat(lines, "\n\n") or "Keep leveling to reveal mega attractions."
 end
 
+local goalStrip = makeFrame(gui, "Goal strip", UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 92), panelColor)
+local goalTitle = makeLabel(goalStrip, "Goal title", "NEXT GOAL", UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, 6), 13, gold)
+goalTitle.Font = Enum.Font.GothamBold
+local goalDetail = makeLabel(goalStrip, "Goal detail", "Build your entrance on the boardwalk.",
+    UDim2.new(1, -24, 0, 18), UDim2.fromOffset(12, 26), 11, pale)
+local goalBarBack = Instance.new("Frame")
+goalBarBack.Name = "Goal progress back"
+goalBarBack.Size = UDim2.new(1, -24, 0, 6)
+goalBarBack.Position = UDim2.new(0, 12, 1, -10)
+goalBarBack.BackgroundColor3 = navy
+goalBarBack.BorderSizePixel = 0
+goalBarBack.Parent = goalStrip
+rounded(goalBarBack, 3)
+local goalBarFill = Instance.new("Frame")
+goalBarFill.Name = "Goal progress fill"
+goalBarFill.Size = UDim2.fromScale(0.35, 1)
+goalBarFill.BackgroundColor3 = aqua
+goalBarFill.BorderSizePixel = 0
+goalBarFill.Parent = goalBarBack
+rounded(goalBarFill, 3)
+
 local function refreshGoal(goal, xpInto, xpForNext)
+    if not goalTitle or not goalDetail or not goalBarFill then
+        return
+    end
     currentGoal = goal
     if not goal then
         goalTitle.Text = "NEXT GOAL"
@@ -333,26 +366,56 @@ upgradeList.ScrollBarThickness = 4
 upgradeList.CanvasSize = UDim2.fromOffset(0, 0)
 upgradeList.Parent = upgradesPanel
 
-local goalStrip = makeFrame(gui, "Goal strip", UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 92), panelColor)
-local goalTitle = makeLabel(goalStrip, "Goal title", "NEXT GOAL", UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, 6), 13, gold)
-goalTitle.Font = Enum.Font.GothamBold
-local goalDetail = makeLabel(goalStrip, "Goal detail", "Build your entrance on the boardwalk.",
-    UDim2.new(1, -24, 0, 18), UDim2.fromOffset(12, 26), 11, pale)
-local goalBarBack = Instance.new("Frame")
-goalBarBack.Name = "Goal progress back"
-goalBarBack.Size = UDim2.new(1, -24, 0, 6)
-goalBarBack.Position = UDim2.new(0, 12, 1, -10)
-goalBarBack.BackgroundColor3 = navy
-goalBarBack.BorderSizePixel = 0
-goalBarBack.Parent = goalStrip
-rounded(goalBarBack, 3)
-local goalBarFill = Instance.new("Frame")
-goalBarFill.Name = "Goal progress fill"
-goalBarFill.Size = UDim2.fromScale(0.35, 1)
-goalBarFill.BackgroundColor3 = aqua
-goalBarFill.BorderSizePixel = 0
-goalBarFill.Parent = goalBarBack
-rounded(goalBarFill, 3)
+local socialPanel = makeFrame(gui, "Visit parks", UDim2.fromOffset(214, 280), UDim2.new(1, -226, 0, 394), navy)
+makeLabel(socialPanel, "Heading", "VISIT PARKS", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
+makeLabel(socialPanel, "Hint", "Teleport to another builder on this server.",
+    UDim2.new(1, -28, 0, 22), UDim2.fromOffset(14, 34), 11, dim)
+local visitList = Instance.new("ScrollingFrame")
+visitList.Name = "Visit list"
+visitList.Size = UDim2.new(1, -20, 1, -98)
+visitList.Position = UDim2.fromOffset(10, 58)
+visitList.BackgroundTransparency = 1
+visitList.BorderSizePixel = 0
+visitList.ScrollBarThickness = 4
+visitList.CanvasSize = UDim2.fromOffset(0, 0)
+visitList.Parent = socialPanel
+local returnHomeButton = makeButton(socialPanel, "Return home", "MY PARK", UDim2.new(1, -28, 0, 34), UDim2.new(0, 14, 1, -42), aqua)
+returnHomeButton.TextColor3 = navy
+
+local rebirthStrip = makeFrame(gui, "Rebirth strip", UDim2.fromOffset(214, 78), UDim2.new(1, -226, 0, 148), navy)
+local rebirthTitle = makeLabel(rebirthStrip, "Title", "PRESTIGE", UDim2.new(1, -120, 0, 22), UDim2.fromOffset(12, 8), 13, gold)
+rebirthTitle.Font = Enum.Font.GothamBold
+local rebirthDetail = makeLabel(rebirthStrip, "Detail", "Reset park · keep income bonus",
+    UDim2.new(1, -120, 0, 34), UDim2.fromOffset(12, 30), 11, pale)
+local rebirthButton = makeButton(rebirthStrip, "Rebirth", "REBIRTH", UDim2.fromOffset(100, 38), UDim2.new(1, -112, 0, 20), panelColor)
+
+local function refreshVisitList(entries)
+    for _, row in visitRows do
+        row:Destroy()
+    end
+    table.clear(visitRows)
+    local y = 0
+    for _, entry in entries or {} do
+        local row = makeButton(visitList, "Visit " .. entry.userId, "", UDim2.new(1, -8, 0, 52), UDim2.fromOffset(4, y), navy)
+        row.TextXAlignment = Enum.TextXAlignment.Left
+        row.TextSize = 12
+        row.Text = string.format("%s  · Lv %d  · Appeal %d\nRebirths %d  · Gates %s",
+            entry.name, entry.level or 1, entry.appeal or 0, entry.rebirths or 0, entry.open and "open" or "closed")
+        row.MouseButton1Click:Connect(function()
+            actions:FireServer({ type = "VisitPark", userId = entry.userId })
+        end)
+        table.insert(visitRows, row)
+        y += 58
+    end
+    visitList.CanvasSize = UDim2.fromOffset(0, math.max(y, 1))
+end
+
+local function refreshRebirthStrip()
+    rebirthDetail.Text = string.format("Income ×%.2f  · %d rebirth(s)", incomeMultiplierDisplay, rebirthCountDisplay)
+    rebirthButton.AutoButtonColor = canRebirthDisplay and not showcaseMode
+    rebirthButton.BackgroundTransparency = canRebirthDisplay and not showcaseMode and 0 or 0.5
+    rebirthStrip.Visible = not showcaseTour and buildMode and not showcaseMode
+end
 
 local bottom = makeFrame(gui, "Status bar", UDim2.new(1, -24, 0, 76), UDim2.new(0, 12, 1, -88), navy)
 local statusLabel = makeLabel(bottom, "Status", "Loading your park…", UDim2.new(1, -230, 0, 28),
@@ -764,9 +827,13 @@ local function refreshPanels()
         right.Visible = false
         future.Visible = false
         upgradesPanel.Visible = false
+        socialPanel.Visible = false
+        rebirthStrip.Visible = false
         toolsToggle.Visible = false
         catalogToggle.Visible = false
         upgradesToggle.Visible = false
+        socialToggle.Visible = false
+        shopToggle.Visible = false
         cameraBar.Visible = false
         helpPanel.Visible = false
         return
@@ -774,6 +841,8 @@ local function refreshPanels()
     toolsToggle.Visible = true
     catalogToggle.Visible = true
     upgradesToggle.Visible = true
+    socialToggle.Visible = not showcaseMode
+    shopToggle.Visible = not showcaseMode
     cameraBar.Visible = true
     helpPanel.Visible = helpOpen
     if mobileLayout then
@@ -782,13 +851,16 @@ local function refreshPanels()
             and (currentTool == "Slide" or currentTool == "Recolor" or currentTool == "LazyRiver")
         future.Visible = catalogOpen and not helpOpen and not upgradesOpen
         upgradesPanel.Visible = upgradesOpen and not helpOpen
+        socialPanel.Visible = socialOpen and not helpOpen and not upgradesOpen
     else
-        left.Visible = menuOpen and not upgradesOpen
-        right.Visible = not catalogOpen and not upgradesOpen
+        left.Visible = menuOpen and not upgradesOpen and not socialOpen
+        right.Visible = not catalogOpen and not upgradesOpen and not socialOpen
             and (currentTool == "Slide" or currentTool == "Recolor" or currentTool == "LazyRiver")
-        future.Visible = catalogOpen and not upgradesOpen
+        future.Visible = catalogOpen and not upgradesOpen and not socialOpen
         upgradesPanel.Visible = upgradesOpen
+        socialPanel.Visible = socialOpen
     end
+    refreshRebirthStrip()
 end
 
 local function setHelpOpen(value)
@@ -1015,11 +1087,35 @@ end)
 upgradesToggle.MouseButton1Click:Connect(function()
     upgradesOpen = not upgradesOpen
     catalogOpen = false
+    socialOpen = false
     menuOpen = false
     if mobileLayout then
         setHelpOpen(false)
     end
     refreshPanels()
+end)
+
+socialToggle.MouseButton1Click:Connect(function()
+    socialOpen = not socialOpen
+    catalogOpen = false
+    upgradesOpen = false
+    menuOpen = false
+    if mobileLayout then
+        setHelpOpen(false)
+    end
+    refreshPanels()
+end)
+
+rebirthButton.MouseButton1Click:Connect(function()
+    if canRebirthDisplay then
+        actions:FireServer({ type = "Rebirth" })
+    else
+        note("Reach Park Level 10 to rebirth.")
+    end
+end)
+
+returnHomeButton.MouseButton1Click:Connect(function()
+    actions:FireServer({ type = "ReturnHome" })
 end)
 
 helpButton.MouseButton1Click:Connect(function()
@@ -1456,9 +1552,18 @@ updates.OnClientEvent:Connect(function(state)
         buildUnlocks.Palm = state.buildUnlocks.Palm == true
         refreshBuildLocks()
     end
-    refreshGoal(state.goal, state.xpIntoLevel, state.xpForNext)
+    if showcaseTour then
+        refreshGoal(nil)
+    else
+        refreshGoal(state.goal, state.xpIntoLevel, state.xpForNext)
+    end
     refreshUpgradeList(state.upgrades)
     refreshCatalog(state.catalog)
+    refreshVisitList(state.parkDirectory)
+    incomeMultiplierDisplay = state.incomeMultiplier or 1
+    rebirthCountDisplay = state.rebirths or 0
+    canRebirthDisplay = state.canRebirth == true
+    refreshRebirthStrip()
     tourStats.Text = "WATAPAK · " .. tostring(state.slides or 0) .. " slides · " .. tostring(state.riders or 0) .. " rides completed · gates " .. (state.open and "open" or "closed")
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true

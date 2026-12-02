@@ -101,6 +101,11 @@ Config.Progression = {
     OfflineGuestsPerMinute = 2.2,
     OfflineAppealFactor = 0.01,
     OfflineEfficiency = 0.38,
+    Rebirth = {
+        MinParkLevel = 10,
+        IncomeBonusPerRebirth = 0.35,
+        KeepRebirthMultiplierOnReset = true,
+    },
     GoalUpgradeOrder = { "ticket", "spawnRate", "capacity", "queueSpeed" },
     Milestones = {
         entrance = { title = "Place your entrance", detail = "Snap a free gate to the boardwalk.", xp = 25 },
@@ -296,6 +301,8 @@ GameAssets.Sounds = {
     Unlock = "rbxassetid://5852470918",
     AmbientWater = "rbxassetid://9125400855",
     CrowdLoop = "rbxassetid://9125633817",
+    RebirthFanfare = "rbxassetid://1843536927",
+    ShopChime = "rbxassetid://5852470918",
 }
 
 GameAssets.Effects = {
@@ -305,8 +312,11 @@ GameAssets.Effects = {
     SplashLifetime = 0.55,
     CashPopDuration = 1.1,
     LevelUpConfettiCount = 24,
-    TestRideFovKick = 6,
+    TestRideFovKick = 8,
     TestRideFovLerp = 0.22,
+    RideCameraShake = 0.35,
+    RideSpeedBase = 34,
+    RideSpeedThrillFactor = 0.08,
 }
 
 return GameAssets
@@ -571,6 +581,38 @@ return LazyRiver
       </Item>
       <Item class="ModuleScript" referent="7">
         <Properties>
+          <string name="Name">MonetizationConfig</string>
+          <string name="Source">--[[
+    Replace every 0 with the Game Pass id from Creator Dashboard → Monetization → Passes.
+    Suggested Robux prices are in comments (tune for your audience).
+]]
+
+local MonetizationConfig = {}
+
+MonetizationConfig.GamePasses = {
+    -- Suggested price: 149–199 Robux
+    DoubleCash = 0,
+    -- Suggested price: 79–99 Robux
+    AutoCollect = 0,
+    -- Suggested price: 249 Robux (bundle feel if you sell both VIP passes)
+    VipTubeSlide = 0,
+    -- Suggested price: 349 Robux
+    VipGlassSlide = 0,
+}
+
+-- Optional: developer products (not wired to UI yet)
+MonetizationConfig.DeveloperProducts = {
+  CashSmall = 0,
+  CashLarge = 0,
+}
+
+MonetizationConfig.AutoCollectIntervalSeconds = 38
+
+return MonetizationConfig</string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="8">
+        <Properties>
           <string name="Name">Progression</string>
           <string name="Source"><![CDATA[--[[
     Server-authoritative tycoon progression: park level, unlocks, upgrades, and economy math.
@@ -590,6 +632,7 @@ function Progression.defaultState()
     return {
         xp = 0,
         lifetimeCash = 0,
+        rebirths = 0,
         upgrades = {
             ticket = 0,
             capacity = 0,
@@ -629,7 +672,38 @@ function Progression.normalizeState(raw)
     if type(raw.lastLogout) == "number" and raw.lastLogout == raw.lastLogout then
         state.lastLogout = math.max(0, math.floor(raw.lastLogout))
     end
+    if type(raw.rebirths) == "number" and raw.rebirths == raw.rebirths then
+        state.rebirths = math.max(0, math.floor(raw.rebirths))
+    end
     return state
+end
+
+function Progression.rebirthIncomeMultiplier(state, config)
+    local rebirths = type(state.rebirths) == "number" and state.rebirths or 0
+    local per = config.Progression.Rebirth and config.Progression.Rebirth.IncomeBonusPerRebirth or 0.35
+    return 1 + rebirths * per
+end
+
+function Progression.parkValue(plot, config)
+    local prog = plot.progression
+    local cash = type(plot.cash) == "number" and plot.cash or 0
+    local lifetime = type(prog.lifetimeCash) == "number" and prog.lifetimeCash or 0
+    local slides = plot.slides and #plot.slides or 0
+    local rivers = plot.rivers and #plot.rivers or 0
+    local appeal = Progression.appeal(Progression.snapshotFromPlot(plot, true), config)
+    return math.floor(lifetime * 0.6 + cash + slides * 420 + rivers * 800 + appeal * 25)
+end
+
+function Progression.canRebirth(plot, config)
+    if not plot or not plot.progression then
+        return false, "Park not ready."
+    end
+    local minLevel = config.Progression.Rebirth and config.Progression.Rebirth.MinParkLevel or 10
+    local level = Progression.levelForXp(plot.progression.xp, config)
+    if level < minLevel then
+        return false, string.format("Reach Park Level %d to rebirth.", minLevel)
+    end
+    return true, level
 end
 
 function Progression.migrateFromLegacy(plotSnapshot)
@@ -1077,7 +1151,7 @@ return Progression
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="8">
+      <Item class="ModuleScript" referent="9">
         <Properties>
           <string name="Name">ShowcaseBlueprint</string>
           <string name="Source"><![CDATA[-- A repeatable demo park. This data never replaces a player's saved park.
@@ -1154,7 +1228,7 @@ return Blueprint
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="9">
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">SlideGeometry</string>
           <string name="Source"><![CDATA[--[[
@@ -1289,7 +1363,7 @@ return SlideGeometry
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="10">
+      <Item class="ModuleScript" referent="11">
         <Properties>
           <string name="Name">SlideRender</string>
           <string name="Source"><![CDATA[--[[
@@ -1322,7 +1396,7 @@ return SlideRender
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">SlideTrack</string>
           <string name="Source"><![CDATA[local SlideTrack = {}
@@ -1553,11 +1627,101 @@ return SlideTrack
       </Item>
     </Item>
   </Item>
-  <Item class="ServerScriptService" referent="12">
+  <Item class="ServerScriptService" referent="13">
     <Properties>
       <string name="Name">ServerScriptService</string>
     </Properties>
-    <Item class="Script" referent="13">
+    <Item class="Script" referent="14">
+      <Properties>
+        <string name="Name">Leaderstats</string>
+        <token name="RunContext">0</token>
+        <string name="Source">local Players = game:GetService("Players")
+
+local function attachLeaderstats(player)
+    local folder = Instance.new("Folder")
+    folder.Name = "leaderstats"
+    folder.Parent = player
+
+    local parkValue = Instance.new("IntValue")
+    parkValue.Name = "Park Value"
+    parkValue.Value = 0
+    parkValue.Parent = folder
+
+    local rebirths = Instance.new("IntValue")
+    rebirths.Name = "Rebirths"
+    rebirths.Value = 0
+    rebirths.Parent = folder
+end
+
+Players.PlayerAdded:Connect(attachLeaderstats)
+for _, player in Players:GetPlayers() do
+    attachLeaderstats(player)
+end</string>
+      </Properties>
+    </Item>
+    <Item class="Script" referent="15">
+      <Properties>
+        <string name="Name">Monetization</string>
+        <token name="RunContext">0</token>
+        <string name="Source">local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local MonetizationConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("MonetizationConfig"))
+
+local passOwnership = {}
+
+local function passEnabled(passId)
+    return type(passId) == "number" and passId > 0
+end
+
+local function setFlag(player, name, value)
+    player:SetAttribute("Pass_" .. name, value == true)
+end
+
+local function refreshPass(player, key, passId)
+    if not passEnabled(passId) then
+        setFlag(player, key, false)
+        return false
+    end
+    local ok, owns = pcall(function()
+        return MarketplaceService:UserOwnsGamePassAsync(player.UserId, passId)
+    end)
+    local owned = ok and owns == true
+    setFlag(player, key, owned)
+    return owned
+end
+
+local function refreshAll(player)
+    passOwnership[player] = {
+        DoubleCash = refreshPass(player, "DoubleCash", MonetizationConfig.GamePasses.DoubleCash),
+        AutoCollect = refreshPass(player, "AutoCollect", MonetizationConfig.GamePasses.AutoCollect),
+        VipTubeSlide = refreshPass(player, "VipTubeSlide", MonetizationConfig.GamePasses.VipTubeSlide),
+        VipGlassSlide = refreshPass(player, "VipGlassSlide", MonetizationConfig.GamePasses.VipGlassSlide),
+    }
+end
+
+local function onPlayerAdded(player)
+    refreshAll(player)
+end
+
+MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, purchased)
+    if purchased then
+        refreshAll(player)
+    end
+end)
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+for _, player in Players:GetPlayers() do
+    task.spawn(onPlayerAdded, player)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+    passOwnership[player] = nil
+end)</string>
+      </Properties>
+    </Item>
+    <Item class="Script" referent="16">
       <Properties>
         <string name="Name">Park</string>
         <token name="RunContext">0</token>
@@ -1569,6 +1733,7 @@ local TweenService = game:GetService("TweenService")
 local showcase = workspace:GetAttribute("ShowcaseMode") == true
 local shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(shared:WaitForChild("Config"))
+local MonetizationConfig = require(shared:WaitForChild("MonetizationConfig"))
 local Grid = require(shared:WaitForChild("Grid"))
 local SlideTrack = require(shared:WaitForChild("SlideTrack"))
 local Progression = require(shared:WaitForChild("Progression"))
@@ -1760,7 +1925,9 @@ local function ridePlayer(plot, slide, player)
             local direction = trackDirection(positions, index)
             rideCamera:FireClient(player, "Segment", direction)
             local destination = positions[index] + Vector3.new(0, 3, 0)
-            local duration = math.max(0.09, (positions[index] - positions[index - 1]).Magnitude / 28)
+            local thrill = slide.stats and slide.stats.thrill or 12
+            local speed = 28 + math.min(22, thrill * 0.35)
+            local duration = math.max(0.07, (positions[index] - positions[index - 1]).Magnitude / speed)
             local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {
                 CFrame = CFrame.lookAt(destination, destination + direction),
             })
@@ -1848,6 +2015,8 @@ local function renderRiver(plot, river)
     end
 end
 
+local parkLevel
+
 local function validateSlidePoints(points, plot)
     local maxPoints = plot and Config.maxSlidePoints(parkLevel(plot)) or Config.MaxSlidePoints
     return SlideTrack.validatePoints(points, Config, maxPoints)
@@ -1858,8 +2027,13 @@ local function normalizeProfile(profileId, plot)
     if not Config.Slide.Profiles[profile] then
         profile = "open"
     end
-    if plot and not Config.slideProfileUnlocked(profile, parkLevel(plot)) and not showcase then
-        profile = "open"
+    if plot and not showcase then
+        local levelOk = Config.slideProfileUnlocked(profile, parkLevel(plot))
+        local passOk = profile == "tube" and playerOwnsPass(plot.player, "VipTubeSlide")
+            or profile == "glass" and playerOwnsPass(plot.player, "VipGlassSlide")
+        if not levelOk and not passOk then
+            profile = "open"
+        end
     end
     return profile
 end
@@ -1953,8 +2127,149 @@ local function pickReachableAttraction(plot)
     return options[math.random(1, #options)]
 end
 
-local function parkLevel(plot)
+function parkLevel(plot)
     return Progression.levelForXp(plot.progression.xp, Config)
+end
+
+local function playerOwnsPass(player, flagName)
+    return not showcase and player:GetAttribute("Pass_" .. flagName) == true
+end
+
+local function incomeMultiplier(plot)
+    local mult = Progression.rebirthIncomeMultiplier(plot.progression, Config)
+    if plot.player and playerOwnsPass(plot.player, "DoubleCash") then
+        mult *= 2
+    end
+    return mult
+end
+
+local function applyCash(plot, amount, gx, gz, feelKind)
+    if amount <= 0 then
+        return 0
+    end
+    local scaled = math.floor(amount * incomeMultiplier(plot))
+    plot.cash += scaled
+    Progression.recordEarnings(plot.progression, scaled, Config)
+    if feelKind then
+        queueFeel(plot, { kind = feelKind, amount = scaled, x = gx, z = gz })
+    else
+        queueFeel(plot, { kind = "CashPop", amount = scaled, x = gx, z = gz })
+    end
+    plot.dirty = true
+    return scaled
+end
+
+local function updateLeaderstats(plot)
+    local folder = plot.player:FindFirstChild("leaderstats")
+    if not folder then
+        return
+    end
+    local valueStat = folder:FindFirstChild("Park Value")
+    local rebirthStat = folder:FindFirstChild("Rebirths")
+    if valueStat then
+        valueStat.Value = Progression.parkValue(plot, Config)
+    end
+    if rebirthStat then
+        rebirthStat.Value = plot.progression.rebirths or 0
+    end
+end
+
+local function parkDirectory(viewer)
+    local list = {}
+    for player, plot in plots do
+        if plot.ready and player ~= viewer then
+            table.insert(list, {
+                userId = player.UserId,
+                name = player.DisplayName,
+                originX = plot.originX,
+                level = parkLevel(plot),
+                appeal = Progression.appeal(plotSnapshot(plot), Config),
+                rebirths = plot.progression.rebirths or 0,
+                open = plot.open == true,
+            })
+        end
+    end
+    table.sort(list, function(a, b)
+        return a.appeal > b.appeal
+    end)
+    return list
+end
+
+local function teleportToPlot(visitor, targetUserId)
+    local target = Players:GetPlayerByUserId(targetUserId)
+    if not target then
+        return "That player left the server."
+    end
+    local plot = plots[target]
+    if not plot or not plot.ready then
+        return "Their park is still loading."
+    end
+    local character = visitor.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then
+        return "Could not teleport."
+    end
+    character:PivotTo(CFrame.new(plot.originX + 8, 5, 46))
+    return "Visiting " .. target.DisplayName .. "'s park!"
+end
+
+local function clearPlotLayout(plot)
+    for key, model in plot.tileModels do
+        if model then
+            model:Destroy()
+        end
+        plot.tileModels[key] = nil
+    end
+    table.clear(plot.cells)
+    table.clear(plot.cellCoords)
+    plot.entrance = nil
+    for _, slide in plot.slides do
+        if slide.model then
+            slide.model:Destroy()
+        end
+    end
+    table.clear(plot.slides)
+    for _, river in plot.rivers do
+        if river.model then
+            river.model:Destroy()
+        end
+    end
+    table.clear(plot.rivers)
+    plot.nextSlideId = 1
+    plot.nextRiverId = 1
+    plot.open = false
+    plot.cash = Config.StartCash
+    plot.riders = 0
+    plot.guestCount = 0
+    plot.queueCount = 0
+    plot.progression.xp = 0
+    plot.progression.upgrades = {
+        ticket = 0,
+        capacity = 0,
+        queueSpeed = 0,
+        spawnRate = 0,
+    }
+    table.clear(plot.progression.milestones)
+    plot.lastSentLevel = nil
+    plot.dirty = true
+end
+
+local function performRebirth(plot)
+    if showcase then
+        return "Rebirth is disabled in showcase mode.", false
+    end
+    local ok, info = Progression.canRebirth(plot, Config)
+    if not ok then
+        return info, false
+    end
+    plot.progression.rebirths = (plot.progression.rebirths or 0) + 1
+    clearPlotLayout(plot)
+    queueFeel(plot, { kind = "Rebirth", count = plot.progression.rebirths })
+    return string.format(
+        "Rebirth #%d! Income ×%.2f. Rebuild your park.",
+        plot.progression.rebirths,
+        Progression.rebirthIncomeMultiplier(plot.progression, Config)
+    ), true
 end
 
 local function progressionUnlocked(plot, kind)
@@ -2030,6 +2345,7 @@ local function sendState(plot, message, clearDraft)
     plot.lastSentLevel = levelInfo.level
     local feel = plot.pendingFeel or {}
     plot.pendingFeel = {}
+    updateLeaderstats(plot)
     updates:FireClient(plot.player, {
         cash = plot.cash,
         riders = plot.riders,
@@ -2061,8 +2377,21 @@ local function sendState(plot, message, clearDraft)
         maxSlidePoints = Config.maxSlidePoints(levelInfo.level),
         profileUnlocks = {
             open = true,
-            tube = Config.slideProfileUnlocked("tube", levelInfo.level),
-            glass = Config.slideProfileUnlocked("glass", levelInfo.level),
+            tube = Config.slideProfileUnlocked("tube", levelInfo.level)
+                or playerOwnsPass(plot.player, "VipTubeSlide"),
+            glass = Config.slideProfileUnlocked("glass", levelInfo.level)
+                or playerOwnsPass(plot.player, "VipGlassSlide"),
+        },
+        rebirths = plot.progression.rebirths or 0,
+        incomeMultiplier = incomeMultiplier(plot),
+        canRebirth = Progression.canRebirth(plot, Config) == true,
+        parkValue = Progression.parkValue(plot, Config),
+        parkDirectory = parkDirectory(plot.player),
+        monetization = {
+            doubleCash = playerOwnsPass(plot.player, "DoubleCash"),
+            autoCollect = playerOwnsPass(plot.player, "AutoCollect"),
+            vipTube = playerOwnsPass(plot.player, "VipTubeSlide"),
+            vipGlass = playerOwnsPass(plot.player, "VipGlassSlide"),
         },
     })
 end
@@ -2105,6 +2434,7 @@ local function serialize(plot)
                 upgrades = plot.progression.upgrades,
                 milestones = milestoneList,
                 lastLogout = plot.progression.lastLogout,
+                rebirths = plot.progression.rebirths or 0,
             }
         end)(),
     }
@@ -2360,11 +2690,7 @@ local function spawnGuest(plot)
             task.wait(2.3)
         else
             local route = choice.route
-            local admission = Progression.admissionPayout(plot.progression, Config)
-            plot.cash += admission
-            Progression.recordEarnings(plot.progression, admission, Config)
-            queueFeel(plot, { kind = "CashPop", amount = admission, x = entrance.x, z = entrance.z })
-            plot.dirty = true
+            applyCash(plot, Progression.admissionPayout(plot.progression, Config), entrance.x, entrance.z)
             sendState(plot)
             local walkSpeed = Progression.guestMoveSpeed(plot.progression, Config)
             for _, step in route do
@@ -2401,14 +2727,12 @@ local function spawnGuest(plot)
                         local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
                         local ridePay = math.floor(Progression.ridePayout(plot.progression, Config, hadSnack)
                             * slideRideMultiplier(slide))
-                        plot.cash += ridePay
                         plot.riders += 1
-                        Progression.recordEarnings(plot.progression, ridePay, Config)
                         Progression.recordRide(plot.progression, Config)
                         refreshMilestones(plot)
                         local finish = slide.points[#slide.points]
                         queueFeel(plot, { kind = "Splash", x = finish.x, z = finish.z })
-                        queueFeel(plot, { kind = "CashPop", amount = ridePay, x = finish.x, z = finish.z })
+                        applyCash(plot, ridePay, finish.x, finish.z, "CashPop")
                         bubble(guest, hadSnack and "Snack break!" or "Woohoo!")
                         plot.dirty = true
                         sendState(plot)
@@ -2442,14 +2766,12 @@ local function spawnGuest(plot)
                     if plot.active and guest.Parent and river.model.Parent then
                         local hadSnack = Grid.hasSnackByRoute(plot.cells, route)
                         local ridePay = Progression.riverRidePayout(plot.progression, Config, hadSnack)
-                        plot.cash += ridePay
                         plot.riders += 1
-                        Progression.recordEarnings(plot.progression, ridePay, Config)
                         Progression.recordRide(plot.progression, Config)
                         refreshMilestones(plot)
                         local load = river.points[1]
                         queueFeel(plot, { kind = "RiverSplash", x = load.x, z = load.z })
-                        queueFeel(plot, { kind = "CashPop", amount = ridePay, x = load.x, z = load.z })
+                        applyCash(plot, ridePay, load.x, load.z, "CashPop")
                         bubble(guest, "So relaxing!")
                         plot.dirty = true
                         sendState(plot)
@@ -2803,6 +3125,22 @@ actions.OnServerEvent:Connect(function(player, payload)
             refreshMilestones(plot)
             message = "Gates open!"
         end
+    elseif payload.type == "Rebirth" then
+        message = select(1, performRebirth(plot))
+    elseif payload.type == "VisitPark" then
+        if showcase then
+            message = "Visiting other parks is disabled in showcase mode."
+        elseif isGridNumber(payload.userId) then
+            message = teleportToPlot(player, payload.userId)
+        else
+            message = "Could not find that park."
+        end
+    elseif payload.type == "ReturnHome" then
+        local character = player.Character
+        if character and plot.originX then
+            character:PivotTo(CFrame.new(plot.originX + 8, 5, 46))
+            message = "Returned to your park."
+        end
     elseif payload.type == "BuyUpgrade" then
         if showcase then
             message = "Upgrades are disabled in the showcase tour."
@@ -2850,6 +3188,26 @@ local function onPlayerAdded(player)
             end
         end
     end)
+    if not showcase then
+        task.spawn(function()
+            local interval = MonetizationConfig.AutoCollectIntervalSeconds or 38
+            while plot.active do
+                task.wait(interval)
+                if plot.active and plot.open and parkHasReadyAttraction(plot)
+                    and playerOwnsPass(plot.player, "AutoCollect") then
+                    local base = Progression.admissionPayout(plot.progression, Config)
+                        + Progression.ridePayout(plot.progression, Config, false)
+                    local payout = math.floor(base * 0.7)
+                    if payout > 0 then
+                        local gate = plot.entrance or { x = 0, z = 0 }
+                        applyCash(plot, payout, gate.x, gate.z, "CashPop")
+                        queueFeel(plot, { kind = "AutoCollect", amount = payout })
+                        sendState(plot)
+                    end
+                end
+            end
+        end)
+    end
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
@@ -2879,7 +3237,7 @@ end)
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="14">
+    <Item class="ModuleScript" referent="17">
       <Properties>
         <string name="Name">ShowcaseScenery</string>
         <string name="Source"><![CDATA[local RunService = game:GetService("RunService")
@@ -3048,7 +3406,7 @@ return Scenery
 ]]></string>
       </Properties>
     </Item>
-    <Item class="ModuleScript" referent="15">
+    <Item class="ModuleScript" referent="18">
       <Properties>
         <string name="Name">SlideRenderer</string>
         <string name="Source"><![CDATA[local SlideRenderer = {}
@@ -3197,18 +3555,18 @@ return SlideRenderer
       </Properties>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="16">
+  <Item class="StarterPlayer" referent="19">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="17">
+    <Item class="StarterPlayerScripts" referent="20">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="18">
+      <Item class="LocalScript" referent="21">
         <Properties>
           <string name="Name">GameFeel</string>
-          <string name="Source"><![CDATA[local Players = game:GetService("Players")
+          <string name="Source">local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
@@ -3224,6 +3582,7 @@ local rideCamera = remotes:WaitForChild("RideCamera")
 local originX = nil
 local rideActive = false
 local baseFov = 70
+local rideShake = 0
 local burstBudget = 0
 local cashPopCount = 0
 local feelFolder = Instance.new("Folder")
@@ -3269,8 +3628,35 @@ local function makeEmitter(parent, color)
     return emitter
 end
 
+local function toastBanner(title, subtitle, color)
+    local gui = player:WaitForChild("PlayerGui"):FindFirstChild("WataPakHUD")
+    if not gui then
+        return
+    end
+    local banner = Instance.new("TextLabel")
+    banner.Size = UDim2.new(0, 340, 0, subtitle and 64 or 52)
+    banner.Position = UDim2.new(0.5, -170, 0, 148)
+    banner.BackgroundColor3 = Color3.fromRGB(24, 57, 73)
+    banner.TextColor3 = color or Color3.fromRGB(42, 214, 226)
+    banner.Font = Enum.Font.GothamBlack
+    banner.TextSize = 22
+    banner.Text = subtitle and (title .. "\n" .. subtitle) or title
+    banner.Parent = gui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = banner
+    TweenService:Create(banner, TweenInfo.new(1.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Position = banner.Position + UDim2.fromOffset(0, -28),
+        BackgroundTransparency = 1,
+        TextTransparency = 1,
+    }):Play()
+    task.delay(1.15, function()
+        banner:Destroy()
+    end)
+end
+
 local function splashAt(position, count)
-    if burstBudget <= 0 then
+    if burstBudget &lt;= 0 then
         return
     end
     burstBudget -= 1
@@ -3329,31 +3715,7 @@ end
 
 local function levelUpBurst(level)
     playSound("LevelUp", 0.55)
-    local gui = player:WaitForChild("PlayerGui"):FindFirstChild("WataPakHUD")
-    if not gui then
-        return
-    end
-    local banner = Instance.new("TextLabel")
-    banner.Name = "Level up banner"
-    banner.Size = UDim2.new(0, 320, 0, 54)
-    banner.Position = UDim2.new(0.5, -160, 0, 120)
-    banner.BackgroundColor3 = Color3.fromRGB(24, 57, 73)
-    banner.TextColor3 = Color3.fromRGB(42, 214, 226)
-    banner.Font = Enum.Font.GothamBlack
-    banner.TextSize = 26
-    banner.Text = "PARK LEVEL " .. tostring(level) .. "!"
-    banner.Parent = gui
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 12)
-    corner.Parent = banner
-    TweenService:Create(banner, TweenInfo.new(0.9, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-        Position = banner.Position + UDim2.fromOffset(0, -24),
-        BackgroundTransparency = 1,
-        TextTransparency = 1,
-    }):Play()
-    task.delay(1, function()
-        banner:Destroy()
-    end)
+    toastBanner("PARK LEVEL " .. tostring(level) .. "!", "New unlocks may be waiting in Tools.")
     splashAt(gridToWorld(0, 0) + Vector3.new(0, 6, 0), GameAssets.Effects.LevelUpConfettiCount)
 end
 
@@ -3370,8 +3732,19 @@ local function processFeel(list)
             levelUpBurst(effect.level or 1)
         elseif effect.kind == "Purchase" then
             playSound("Unlock", 0.4)
+            toastBanner("Upgrade purchased!", nil, Color3.fromRGB(255, 207, 101))
         elseif effect.kind == "Unlock" then
             playSound("Unlock", 0.48)
+            toastBanner("Unlocked: " .. tostring(effect.name or "new ride"), nil, Color3.fromRGB(178, 235, 76))
+        elseif effect.kind == "AutoCollect" then
+            playSound("CashCollect", 0.38)
+            toastBanner("Auto-collect", "+$" .. tostring(effect.amount or 0), Color3.fromRGB(255, 207, 101))
+        elseif effect.kind == "Rebirth" then
+            playSound("RebirthFanfare", 0.6)
+            toastBanner("REBIRTH " .. tostring(effect.count or 1), "Income bonus is permanent this run.")
+        elseif effect.kind == "Milestone" then
+            playSound("Unlock", 0.45)
+            toastBanner(effect.title or "Milestone!", effect.detail)
         end
     end
 end
@@ -3415,15 +3788,30 @@ rideCamera.OnClientEvent:Connect(function(action)
         rideActive = true
         baseFov = camera.FieldOfView
         camera.FieldOfView = baseFov + GameAssets.Effects.TestRideFovKick
+        rideShake = GameAssets.Effects.RideCameraShake
         playSound("RideWhoosh", 0.35)
+    elseif action == "Segment" then
+        if rideActive then
+            rideShake = math.min(1, rideShake + 0.08)
+            playSound("RideWhoosh", 0.22)
+        end
     elseif action == "Stop" then
         rideActive = false
+        rideShake = 0
         camera.FieldOfView = baseFov
     end
 end)
 
 RunService.RenderStepped:Connect(function()
     burstBudget = GameAssets.Effects.MaxParticleBurstsPerSecond
+    if rideActive and rideShake > 0 then
+        local camera = workspace.CurrentCamera
+        if camera and camera.CameraType == Enum.CameraType.Scriptable then
+            local jitter = math.sin(os.clock() * 42) * rideShake * 0.35
+            camera.CFrame = camera.CFrame * CFrame.Angles(0, 0, jitter)
+            rideShake = math.max(0, rideShake - 0.02)
+        end
+    end
 end)
 
 task.spawn(function()
@@ -3435,11 +3823,10 @@ task.spawn(function()
         attachPoolSplashes()
         task.wait(2)
     end
-end)
-]]></string>
+end)</string>
         </Properties>
       </Item>
-      <Item class="LocalScript" referent="19">
+      <Item class="LocalScript" referent="22">
         <Properties>
           <string name="Name">Park</string>
           <string name="Source"><![CDATA[local Players = game:GetService("Players")
@@ -3494,7 +3881,12 @@ local mobileLayout = false
 local menuOpen = true
 local catalogOpen = false
 local upgradesOpen = false
+local socialOpen = false
 local helpOpen = false
+local incomeMultiplierDisplay = 1
+local rebirthCountDisplay = 0
+local canRebirthDisplay = false
+local visitRows = {}
 local buildUnlocks = { Snack = false, Palm = false, LazyRiver = false }
 local upgradeRows = {}
 local catalogLines = {}
@@ -3591,9 +3983,13 @@ viewButton.TextColor3 = navy
 local toolsToggle = makeButton(gui, "Tools toggle", "TOOLS", UDim2.fromOffset(98, 38), UDim2.fromOffset(10, 87), navy)
 local catalogToggle = makeButton(gui, "Catalog toggle", "FUTURE", UDim2.fromOffset(98, 38), UDim2.new(1, -108, 0, 87), navy)
 local upgradesToggle = makeButton(gui, "Upgrades toggle", "UPGRADES", UDim2.fromOffset(98, 38), UDim2.new(1, -214, 0, 87), navy)
+local socialToggle = makeButton(gui, "Social toggle", "VISIT", UDim2.fromOffset(98, 38), UDim2.new(1, -320, 0, 87), navy)
+local shopToggle = makeButton(gui, "Shop toggle", "SHOP", UDim2.fromOffset(98, 38), UDim2.new(1, -426, 0, 87), navy)
 upgradesToggle.Visible = false
 toolsToggle.Visible = false
 catalogToggle.Visible = false
+socialToggle.Visible = false
+shopToggle.Visible = false
 
 local left = makeFrame(gui, "Build menu", UDim2.fromOffset(222, 410), UDim2.fromOffset(12, 102), navy)
 makeLabel(left, "Heading", "BUILD YOUR PARK", UDim2.fromOffset(196, 30), UDim2.fromOffset(14, 11), 15, aqua).Font = Enum.Font.GothamBold
@@ -3666,7 +4062,31 @@ local function refreshCatalog(entries)
     futureBody.Text = #lines > 0 and table.concat(lines, "\n\n") or "Keep leveling to reveal mega attractions."
 end
 
+local goalStrip = makeFrame(gui, "Goal strip", UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 92), panelColor)
+local goalTitle = makeLabel(goalStrip, "Goal title", "NEXT GOAL", UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, 6), 13, gold)
+goalTitle.Font = Enum.Font.GothamBold
+local goalDetail = makeLabel(goalStrip, "Goal detail", "Build your entrance on the boardwalk.",
+    UDim2.new(1, -24, 0, 18), UDim2.fromOffset(12, 26), 11, pale)
+local goalBarBack = Instance.new("Frame")
+goalBarBack.Name = "Goal progress back"
+goalBarBack.Size = UDim2.new(1, -24, 0, 6)
+goalBarBack.Position = UDim2.new(0, 12, 1, -10)
+goalBarBack.BackgroundColor3 = navy
+goalBarBack.BorderSizePixel = 0
+goalBarBack.Parent = goalStrip
+rounded(goalBarBack, 3)
+local goalBarFill = Instance.new("Frame")
+goalBarFill.Name = "Goal progress fill"
+goalBarFill.Size = UDim2.fromScale(0.35, 1)
+goalBarFill.BackgroundColor3 = aqua
+goalBarFill.BorderSizePixel = 0
+goalBarFill.Parent = goalBarBack
+rounded(goalBarFill, 3)
+
 local function refreshGoal(goal, xpInto, xpForNext)
+    if not goalTitle or not goalDetail or not goalBarFill then
+        return
+    end
     currentGoal = goal
     if not goal then
         goalTitle.Text = "NEXT GOAL"
@@ -3777,26 +4197,56 @@ upgradeList.ScrollBarThickness = 4
 upgradeList.CanvasSize = UDim2.fromOffset(0, 0)
 upgradeList.Parent = upgradesPanel
 
-local goalStrip = makeFrame(gui, "Goal strip", UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 92), panelColor)
-local goalTitle = makeLabel(goalStrip, "Goal title", "NEXT GOAL", UDim2.new(1, -24, 0, 20), UDim2.fromOffset(12, 6), 13, gold)
-goalTitle.Font = Enum.Font.GothamBold
-local goalDetail = makeLabel(goalStrip, "Goal detail", "Build your entrance on the boardwalk.",
-    UDim2.new(1, -24, 0, 18), UDim2.fromOffset(12, 26), 11, pale)
-local goalBarBack = Instance.new("Frame")
-goalBarBack.Name = "Goal progress back"
-goalBarBack.Size = UDim2.new(1, -24, 0, 6)
-goalBarBack.Position = UDim2.new(0, 12, 1, -10)
-goalBarBack.BackgroundColor3 = navy
-goalBarBack.BorderSizePixel = 0
-goalBarBack.Parent = goalStrip
-rounded(goalBarBack, 3)
-local goalBarFill = Instance.new("Frame")
-goalBarFill.Name = "Goal progress fill"
-goalBarFill.Size = UDim2.fromScale(0.35, 1)
-goalBarFill.BackgroundColor3 = aqua
-goalBarFill.BorderSizePixel = 0
-goalBarFill.Parent = goalBarBack
-rounded(goalBarFill, 3)
+local socialPanel = makeFrame(gui, "Visit parks", UDim2.fromOffset(214, 280), UDim2.new(1, -226, 0, 394), navy)
+makeLabel(socialPanel, "Heading", "VISIT PARKS", UDim2.fromOffset(190, 25), UDim2.fromOffset(14, 10), 13, gold).Font = Enum.Font.GothamBold
+makeLabel(socialPanel, "Hint", "Teleport to another builder on this server.",
+    UDim2.new(1, -28, 0, 22), UDim2.fromOffset(14, 34), 11, dim)
+local visitList = Instance.new("ScrollingFrame")
+visitList.Name = "Visit list"
+visitList.Size = UDim2.new(1, -20, 1, -98)
+visitList.Position = UDim2.fromOffset(10, 58)
+visitList.BackgroundTransparency = 1
+visitList.BorderSizePixel = 0
+visitList.ScrollBarThickness = 4
+visitList.CanvasSize = UDim2.fromOffset(0, 0)
+visitList.Parent = socialPanel
+local returnHomeButton = makeButton(socialPanel, "Return home", "MY PARK", UDim2.new(1, -28, 0, 34), UDim2.new(0, 14, 1, -42), aqua)
+returnHomeButton.TextColor3 = navy
+
+local rebirthStrip = makeFrame(gui, "Rebirth strip", UDim2.fromOffset(214, 78), UDim2.new(1, -226, 0, 148), navy)
+local rebirthTitle = makeLabel(rebirthStrip, "Title", "PRESTIGE", UDim2.new(1, -120, 0, 22), UDim2.fromOffset(12, 8), 13, gold)
+rebirthTitle.Font = Enum.Font.GothamBold
+local rebirthDetail = makeLabel(rebirthStrip, "Detail", "Reset park · keep income bonus",
+    UDim2.new(1, -120, 0, 34), UDim2.fromOffset(12, 30), 11, pale)
+local rebirthButton = makeButton(rebirthStrip, "Rebirth", "REBIRTH", UDim2.fromOffset(100, 38), UDim2.new(1, -112, 0, 20), panelColor)
+
+local function refreshVisitList(entries)
+    for _, row in visitRows do
+        row:Destroy()
+    end
+    table.clear(visitRows)
+    local y = 0
+    for _, entry in entries or {} do
+        local row = makeButton(visitList, "Visit " .. entry.userId, "", UDim2.new(1, -8, 0, 52), UDim2.fromOffset(4, y), navy)
+        row.TextXAlignment = Enum.TextXAlignment.Left
+        row.TextSize = 12
+        row.Text = string.format("%s  · Lv %d  · Appeal %d\nRebirths %d  · Gates %s",
+            entry.name, entry.level or 1, entry.appeal or 0, entry.rebirths or 0, entry.open and "open" or "closed")
+        row.MouseButton1Click:Connect(function()
+            actions:FireServer({ type = "VisitPark", userId = entry.userId })
+        end)
+        table.insert(visitRows, row)
+        y += 58
+    end
+    visitList.CanvasSize = UDim2.fromOffset(0, math.max(y, 1))
+end
+
+local function refreshRebirthStrip()
+    rebirthDetail.Text = string.format("Income ×%.2f  · %d rebirth(s)", incomeMultiplierDisplay, rebirthCountDisplay)
+    rebirthButton.AutoButtonColor = canRebirthDisplay and not showcaseMode
+    rebirthButton.BackgroundTransparency = canRebirthDisplay and not showcaseMode and 0 or 0.5
+    rebirthStrip.Visible = not showcaseTour and buildMode and not showcaseMode
+end
 
 local bottom = makeFrame(gui, "Status bar", UDim2.new(1, -24, 0, 76), UDim2.new(0, 12, 1, -88), navy)
 local statusLabel = makeLabel(bottom, "Status", "Loading your park…", UDim2.new(1, -230, 0, 28),
@@ -4208,9 +4658,13 @@ local function refreshPanels()
         right.Visible = false
         future.Visible = false
         upgradesPanel.Visible = false
+        socialPanel.Visible = false
+        rebirthStrip.Visible = false
         toolsToggle.Visible = false
         catalogToggle.Visible = false
         upgradesToggle.Visible = false
+        socialToggle.Visible = false
+        shopToggle.Visible = false
         cameraBar.Visible = false
         helpPanel.Visible = false
         return
@@ -4218,6 +4672,8 @@ local function refreshPanels()
     toolsToggle.Visible = true
     catalogToggle.Visible = true
     upgradesToggle.Visible = true
+    socialToggle.Visible = not showcaseMode
+    shopToggle.Visible = not showcaseMode
     cameraBar.Visible = true
     helpPanel.Visible = helpOpen
     if mobileLayout then
@@ -4226,13 +4682,16 @@ local function refreshPanels()
             and (currentTool == "Slide" or currentTool == "Recolor" or currentTool == "LazyRiver")
         future.Visible = catalogOpen and not helpOpen and not upgradesOpen
         upgradesPanel.Visible = upgradesOpen and not helpOpen
+        socialPanel.Visible = socialOpen and not helpOpen and not upgradesOpen
     else
-        left.Visible = menuOpen and not upgradesOpen
-        right.Visible = not catalogOpen and not upgradesOpen
+        left.Visible = menuOpen and not upgradesOpen and not socialOpen
+        right.Visible = not catalogOpen and not upgradesOpen and not socialOpen
             and (currentTool == "Slide" or currentTool == "Recolor" or currentTool == "LazyRiver")
-        future.Visible = catalogOpen and not upgradesOpen
+        future.Visible = catalogOpen and not upgradesOpen and not socialOpen
         upgradesPanel.Visible = upgradesOpen
+        socialPanel.Visible = socialOpen
     end
+    refreshRebirthStrip()
 end
 
 local function setHelpOpen(value)
@@ -4459,11 +4918,35 @@ end)
 upgradesToggle.MouseButton1Click:Connect(function()
     upgradesOpen = not upgradesOpen
     catalogOpen = false
+    socialOpen = false
     menuOpen = false
     if mobileLayout then
         setHelpOpen(false)
     end
     refreshPanels()
+end)
+
+socialToggle.MouseButton1Click:Connect(function()
+    socialOpen = not socialOpen
+    catalogOpen = false
+    upgradesOpen = false
+    menuOpen = false
+    if mobileLayout then
+        setHelpOpen(false)
+    end
+    refreshPanels()
+end)
+
+rebirthButton.MouseButton1Click:Connect(function()
+    if canRebirthDisplay then
+        actions:FireServer({ type = "Rebirth" })
+    else
+        note("Reach Park Level 10 to rebirth.")
+    end
+end)
+
+returnHomeButton.MouseButton1Click:Connect(function()
+    actions:FireServer({ type = "ReturnHome" })
 end)
 
 helpButton.MouseButton1Click:Connect(function()
@@ -4900,9 +5383,18 @@ updates.OnClientEvent:Connect(function(state)
         buildUnlocks.Palm = state.buildUnlocks.Palm == true
         refreshBuildLocks()
     end
-    refreshGoal(state.goal, state.xpIntoLevel, state.xpForNext)
+    if showcaseTour then
+        refreshGoal(nil)
+    else
+        refreshGoal(state.goal, state.xpIntoLevel, state.xpForNext)
+    end
     refreshUpgradeList(state.upgrades)
     refreshCatalog(state.catalog)
+    refreshVisitList(state.parkDirectory)
+    incomeMultiplierDisplay = state.incomeMultiplier or 1
+    rebirthCountDisplay = state.rebirths or 0
+    canRebirthDisplay = state.canRebirth == true
+    refreshRebirthStrip()
     tourStats.Text = "WATAPAK · " .. tostring(state.slides or 0) .. " slides · " .. tostring(state.riders or 0) .. " rides completed · gates " .. (state.open and "open" or "closed")
     parkOpen = state.open == true
     hasEntrance = state.hasEntrance == true
@@ -5037,6 +5529,153 @@ RunService.RenderStepped:Connect(function(deltaTime)
     ghost.Transparency = 0.46
 end)
 ]]></string>
+        </Properties>
+      </Item>
+      <Item class="LocalScript" referent="23">
+        <Properties>
+          <string name="Name">Shop</string>
+          <string name="Source">local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local MonetizationConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("MonetizationConfig"))
+local remotes = ReplicatedStorage:WaitForChild("WataPakRemotes")
+local actions = remotes:WaitForChild("Actions")
+local updates = remotes:WaitForChild("Updates")
+
+local showcaseMode = workspace:GetAttribute("ShowcaseMode") == true
+
+local navy = Color3.fromRGB(15, 36, 52)
+local panelColor = Color3.fromRGB(24, 57, 73)
+local pale = Color3.fromRGB(222, 250, 249)
+local gold = Color3.fromRGB(255, 207, 101)
+local dim = Color3.fromRGB(151, 186, 194)
+
+local gui = player:WaitForChild("PlayerGui"):WaitForChild("WataPakHUD")
+local shopOpen = false
+
+local shopPanel = Instance.new("Frame")
+shopPanel.Name = "Shop panel"
+shopPanel.Size = UDim2.fromOffset(260, 300)
+shopPanel.Position = UDim2.new(1, -272, 0, 148)
+shopPanel.BackgroundColor3 = navy
+shopPanel.BorderSizePixel = 0
+shopPanel.Visible = false
+shopPanel.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 12)
+corner.Parent = shopPanel
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -24, 0, 28)
+title.Position = UDim2.fromOffset(12, 10)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.TextColor3 = gold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "PARK SHOP"
+title.Parent = shopPanel
+
+local hint = Instance.new("TextLabel")
+hint.Size = UDim2.new(1, -24, 0, 32)
+hint.Position = UDim2.fromOffset(12, 36)
+hint.BackgroundTransparency = 1
+hint.Font = Enum.Font.Gotham
+hint.TextSize = 11
+hint.TextColor3 = dim
+hint.TextWrapped = true
+hint.TextXAlignment = Enum.TextXAlignment.Left
+hint.Text = "Passes are checked on the server. Set ids in MonetizationConfig.lua."
+hint.Parent = shopPanel
+
+local list = Instance.new("Frame")
+list.Name = "Offers"
+list.Size = UDim2.new(1, -20, 1, -88)
+list.Position = UDim2.fromOffset(10, 72)
+list.BackgroundTransparency = 1
+list.Parent = shopPanel
+
+local offers = {
+    { stateKey = "doubleCash", passKey = "DoubleCash", label = "2× park cash", detail = "All guest payouts doubled." },
+    { stateKey = "autoCollect", passKey = "AutoCollect", label = "Auto-collect", detail = "Bonus payouts while gates are open." },
+    { stateKey = "vipTube", passKey = "VipTubeSlide", label = "VIP tube slides", detail = "Use tube profile before Lv5." },
+    { stateKey = "vipGlass", passKey = "VipGlassSlide", label = "VIP glass slides", detail = "Use glass profile before Lv8." },
+}
+
+local owned = {}
+local rowByPass = {}
+
+local function rounded(element)
+    local item = Instance.new("UICorner")
+    item.CornerRadius = UDim.new(0, 9)
+    item.Parent = element
+end
+
+for index, offer in offers do
+    local row = Instance.new("TextButton")
+    row.Size = UDim2.new(1, 0, 0, 52)
+    row.Position = UDim2.fromOffset(0, (index - 1) * 56)
+    row.BackgroundColor3 = panelColor
+    row.BorderSizePixel = 0
+    row.Font = Enum.Font.GothamBold
+    row.TextSize = 12
+    row.TextColor3 = pale
+    row.TextXAlignment = Enum.TextXAlignment.Left
+    row.Text = offer.label .. "\n" .. offer.detail
+    row.Parent = list
+    rounded(row)
+    row.MouseButton1Click:Connect(function()
+        local passId = MonetizationConfig.GamePasses[offer.passKey]
+        if type(passId) ~= "number" or passId &lt;= 0 then
+            return
+        end
+        MarketplaceService:PromptGamePassPurchase(player, passId)
+    end)
+    rowByPass[offer.passKey] = row
+    owned[offer.stateKey] = false
+end
+
+local function refreshRows()
+    for _, offer in offers do
+        local row = rowByPass[offer.passKey]
+        if row then
+            local mark = owned[offer.stateKey] and " · OWNED" or ""
+            row.Text = offer.label .. mark .. "\n" .. offer.detail
+            row.AutoButtonColor = not owned[offer.stateKey]
+            row.BackgroundTransparency = owned[offer.stateKey] and 0.45 or 0
+        end
+    end
+end
+
+local shopToggle = gui:WaitForChild("Shop toggle", 30)
+if shopToggle then
+    shopToggle.MouseButton1Click:Connect(function()
+        if showcaseMode then
+            return
+        end
+        shopOpen = not shopOpen
+        shopPanel.Visible = shopOpen
+    end)
+end
+
+updates.OnClientEvent:Connect(function(state)
+    if type(state) ~= "table" or type(state.monetization) ~= "table" then
+        return
+    end
+    for _, offer in offers do
+        owned[offer.stateKey] = state.monetization[offer.stateKey] == true
+    end
+    refreshRows()
+end)
+
+MarketplaceService.PromptGamePassPurchaseFinished:Connect(function()
+    actions:FireServer({ type = "RequestState" })
+end)
+
+refreshRows()</string>
         </Properties>
       </Item>
     </Item>
